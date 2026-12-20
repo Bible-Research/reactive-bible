@@ -420,7 +420,7 @@ describe('Audio media session track controls', () => {
     expect(howl._playing).toBe(false);
   });
 
-  it('stops re-applying handlers once the player closes', async () => {
+  it('does not re-apply handlers after the player closes', async () => {
     const howl = await renderAndStartPlayback();
     await act(async () => {
       await Promise.resolve();

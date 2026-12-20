@@ -4184,8 +4184,10 @@ if ('mediaSession' in navigator) {
 }
 ```
 
-**iOS rules**: iOS ignores handlers registered before the
-`<audio>` element is Now Playing, so `useMediaSession` re-applies
+**iOS rules**: iOS reportedly ignores handlers registered
+before the `<audio>` element is Now Playing (inferred from
+third-party WebKit reports, not yet confirmed on a device), so
+`useMediaSession` re-applies
 all web handlers on every Howl `play` event
 (`subscribePlaybackStart`, supplied by `Audio.tsx` for chapter
 and playlist Howls). On iOS (`isIOS()` in `src/utils/platform.ts`

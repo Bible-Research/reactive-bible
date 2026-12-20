@@ -288,8 +288,10 @@ whose head SHA was never merged into `staging`, and the
 - Media Session on iOS (PWA headphone buttons): `useMediaSession`
   re-applies its web handlers on every Howl `play` event
   (`subscribePlaybackStart`, wired in `Audio.tsx` for chapter
-  and playlist Howls) because iOS ignores handlers registered
-  before the element is Now Playing, and `isIOS()`
+  and playlist Howls) because iOS reportedly ignores handlers
+  registered before the element is Now Playing (inferred from
+  third-party WebKit reports, not yet confirmed on a device),
+  and `isIOS()`
   (`utils/platform.ts`) makes it leave `seekbackward`/
   `seekforward` unregistered so previous/next stay the
   forward/back controls (trade-off: no +/-10s lock-screen

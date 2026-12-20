@@ -46,6 +46,11 @@ class FakeMediaMetadata {
   }
 }
 
+const MAC_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ' +
+  'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 ' +
+  'Safari/605.1.15';
+
 const METADATA: MediaSessionMetadata = {
   title: 'John 3',
   artist: 'English Test Version',
@@ -284,26 +289,61 @@ describe('useMediaSession', () => {
       }
     });
 
-    it('treats iPadOS (Mac UA + multi-touch) as iOS', () => {
-      // Real isIOS() against a desktop-class iPad navigator.
-      vi.mocked(platform.isIOS).mockImplementation(
-        () =>
-          navigator.platform === 'MacIntel' &&
-          navigator.maxTouchPoints > 1,
-      );
-      vi.spyOn(navigator, 'platform', 'get').mockReturnValue(
-        'MacIntel',
-      );
-      vi.spyOn(
-        navigator,
+    describe('iPadOS detection', () => {
+      const keys = [
+        'userAgent',
+        'platform',
         'maxTouchPoints',
-        'get',
-      ).mockReturnValue(5);
-      setup();
-      expect(session.handlers.has('seekbackward')).toBe(false);
-      expect(session.handlers.has('seekforward')).toBe(false);
-      expect(session.handlers.has('nexttrack')).toBe(true);
-      vi.restoreAllMocks();
+      ] as const;
+      const originals = keys.map(
+        (key) =>
+          [
+            key,
+            Object.getOwnPropertyDescriptor(
+              window.navigator,
+              key,
+            ),
+          ] as const,
+      );
+
+      afterEach(() => {
+        for (const [key, desc] of originals) {
+          if (desc) {
+            Object.defineProperty(window.navigator, key, desc);
+          } else {
+            delete (
+              window.navigator as unknown as Record<
+                string,
+                unknown
+              >
+            )[key];
+          }
+        }
+      });
+
+      it('treats iPadOS (Mac UA + multi-touch) as iOS', async () => {
+        // Run the REAL isIOS() against a desktop-class iPad
+        // navigator instead of a reimplementation.
+        const actual = await vi.importActual<
+          typeof import('../utils/platform')
+        >('../utils/platform');
+        vi.mocked(platform.isIOS).mockImplementation(
+          actual.isIOS,
+        );
+        const stub = (key: string, value: unknown) =>
+          Object.defineProperty(window.navigator, key, {
+            configurable: true,
+            value,
+          });
+        stub('userAgent', MAC_UA);
+        stub('platform', 'MacIntel');
+        stub('maxTouchPoints', 5);
+
+        setup();
+        expect(session.handlers.has('seekbackward')).toBe(false);
+        expect(session.handlers.has('seekforward')).toBe(false);
+        expect(session.handlers.has('nexttrack')).toBe(true);
+      });
     });
 
     it('still dispatches next/previous on iOS', () => {
@@ -389,13 +429,25 @@ describe('useMediaSession', () => {
     it('does not throw when the platform rejects a handler', () => {
       const { subscribe, fire } = makeSubscribe();
       setup({ subscribePlaybackStart: subscribe });
+      // Only 'stop' is rejected; the rest must still register.
       vi.spyOn(
         navigator.mediaSession,
         'setActionHandler',
-      ).mockImplementation(() => {
-        throw new Error('NotSupportedError');
+      ).mockImplementation((action, handler) => {
+        if (action === 'stop') {
+          throw new Error('NotSupportedError');
+        }
+        if (handler === null) {
+          session.handlers.delete(action);
+        } else {
+          session.handlers.set(action, handler);
+        }
       });
       expect(() => fire()).not.toThrow();
+      for (const action of ALL_ACTIONS) {
+        if (action === 'stop') continue;
+        expect(session.handlers.has(action)).toBe(true);
+      }
     });
 
     it('unsubscribes on unmount and when going inactive', () => {
