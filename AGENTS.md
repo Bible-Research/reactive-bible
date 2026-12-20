@@ -285,6 +285,18 @@ whose head SHA was never merged into `staging`, and the
   unauthenticated GitHub pulls API, and `StagingChecklistModal`
   renders each PR's `## UI verification / QC` steps as
   session-local checkboxes.
+- Media Session on iOS (PWA headphone buttons): `useMediaSession`
+  re-applies its web handlers on every Howl `play` event
+  (`subscribePlaybackStart`, wired in `Audio.tsx` for chapter
+  and playlist Howls) because iOS ignores handlers registered
+  before the element is Now Playing, and `isIOS()`
+  (`utils/platform.ts`) makes it leave `seekbackward`/
+  `seekforward` unregistered so previous/next stay the
+  forward/back controls (trade-off: no +/-10s lock-screen
+  buttons on iOS). Android/desktop keep all eight handlers; the
+  Capacitor native path is untouched. Diagnose with Safari Web
+  Inspector on the installed PWA (temporary `console.log` in
+  each handler). Details: `docs/MEDIA_SESSION_BEST_PRACTICES.md`.
 - Keyboard: `/` opens search, `Escape` closes modals.
 
 ## Sentry event-stream contract

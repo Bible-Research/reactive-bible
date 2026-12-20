@@ -25,6 +25,26 @@ wiring in `src/components/Audio.tsx`.
   once per `active` session and read the latest controls from
   refs, so re-renders never churn OS-level handlers while the
   page is backgrounded.
+- **Re-applied on playback start (web).** iOS ignores handlers
+  set before the `<audio>` element is actually Now Playing, so
+  `Audio.tsx` passes `subscribePlaybackStart` (the active
+  Howl's `play` event — `audio` in chapter mode,
+  `playlist.audio` in playlist mode) and the hook re-runs its
+  idempotent `applyHandlers()` on each callback. The Capacitor
+  native path is untouched.
+- **No seek handlers on iOS.** `isIOS()` (`utils/platform.ts`:
+  iPhone/iPad/iPod UA, or `MacIntel` with
+  `maxTouchPoints > 1` for iPadOS) makes `applyHandlers()` set
+  `seekbackward`/`seekforward` to `null`, so `previoustrack`/
+  `nexttrack` (verse / playlist-item navigation) stay the
+  forward/back controls. Trade-off: no +/-10s lock-screen
+  buttons on iOS. Other platforms keep all eight handlers.
+- **Diagnosing iOS.** Attach Safari Web Inspector from a Mac to
+  the installed PWA (Develop > the iPhone > the app), add a
+  temporary `console.log` to each handler in `applyHandlers()`
+  and press the headphone buttons: the log shows which actions
+  reach the app. The root cause was inferred from third-party
+  WebKit reports, not yet confirmed on a device.
 
 ## Rules that prevent ANR / lock-screen breakage
 

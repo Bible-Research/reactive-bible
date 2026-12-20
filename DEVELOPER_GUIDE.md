@@ -4184,9 +4184,23 @@ if ('mediaSession' in navigator) {
 }
 ```
 
+**iOS rules**: iOS ignores handlers registered before the
+`<audio>` element is Now Playing, so `useMediaSession` re-applies
+all web handlers on every Howl `play` event
+(`subscribePlaybackStart`, supplied by `Audio.tsx` for chapter
+and playlist Howls). On iOS (`isIOS()` in `src/utils/platform.ts`
+— iPhone/iPad/iPod, or iPadOS reporting `MacIntel` with
+multi-touch) `seekbackward`/`seekforward` are NOT registered, so
+Previous/Next (verse or playlist-item navigation) remain the
+forward/back controls; the trade-off is no +/-10s lock-screen
+buttons on iOS. To diagnose, attach Safari Web Inspector to the
+installed PWA, add a temporary `console.log` to each handler in
+`applyHandlers()` and press the headphone buttons.
+
 **Supported Controls**:
 - ✅ Play/Pause (all platforms)
-- ✅ Seek Forward/Backward (headphones, car stereo)
+- ✅ Seek Forward/Backward (headphones, car stereo; not on iOS —
+  Previous/Next are used instead)
 - ✅ Lock screen controls (mobile)
 - ✅ Notification controls (desktop)
 
