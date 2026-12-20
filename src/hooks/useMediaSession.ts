@@ -15,6 +15,7 @@ import {
   type MediaSessionPosition,
 } from '../utils/mediaSession';
 import { captureHandledWarning } from '../utils/errorReporter';
+import { isIOS } from '../utils/platform';
 import i18n from '../i18n';
 
 export type {
@@ -36,8 +37,12 @@ export type {
  * blocked the handler from returning and triggered Android ANR crashes.
  *
  * Design rules (critical for background stability on Android / Samsung):
- * 1. Register action handlers ONCE; read the latest callbacks from a ref so we
- *    never re-register on every render (avoids churn while backgrounded).
+ * 1. Register action handlers once per active session and re-apply them
+ *    (idempotently) when playback actually starts, since iOS ignores
+ *    handlers set before the element is Now Playing; on iOS the seek
+ *    actions are left unregistered so previous/next stay the forward/back
+ *    controls. Read the latest callbacks from a ref so we never
+ *    re-register on every render (avoids churn while backgrounded).
  * 2. Every handler is synchronous and fire-and-forget. It must return
  *    immediately and must never throw. Actual playback work is detached.
  * 3. Every MediaSession API call is wrapped in try/catch because some Android
@@ -56,6 +61,13 @@ export interface UseMediaSessionParams {
   metadata: MediaSessionMetadata | null;
   controls: MediaSessionControls;
   getPosition?: () => MediaSessionPosition | null;
+  /**
+   * Subscribes to "audio actually started playing" (Howler
+   * `play`); returns an unsubscribe. The web handlers are
+   * re-applied on every callback. Keep the identity stable
+   * (memoize on the Howl) to avoid needless resubscribes.
+   */
+  subscribePlaybackStart?: (cb: () => void) => () => void;
 }
 
 const isSupported = (): boolean =>
@@ -116,6 +128,7 @@ export const useMediaSession = ({
   metadata,
   controls,
   getPosition,
+  subscribePlaybackStart,
 }: UseMediaSessionParams): void => {
   // Keep latest callbacks/data in refs so handlers register only once.
   const controlsRef = useRef(controls);
@@ -155,16 +168,11 @@ export const useMediaSession = ({
     }
   }, []);
 
-  // Register action handlers once per active session.
-  useEffect(() => {
-    if (!active) return;
-    const native = isNative();
-    if (!isSupported() && !native) return;
-
-    // Shared dispatch used by both the web Media Session handlers and
-    // the native plugin handlers. Must return immediately and never
-    // throw: prevents Android ANR.
-    const dispatch = (
+  // Shared dispatch used by both the web Media Session handlers and
+  // the native plugin handlers. Must return immediately and never
+  // throw: prevents Android ANR. Stable identity (reads refs).
+  const dispatch = useCallback(
+    (
       action: MediaSessionAction,
       details: MediaSessionDetails,
     ): void =>
@@ -173,26 +181,48 @@ export const useMediaSession = ({
         details,
         controlsRef.current,
         updatePositionState,
-      );
+      ),
+    [updatePositionState],
+  );
+
+  // (Re)register the web handlers. Idempotent: setActionHandler
+  // replaces any existing handler, so calling this repeatedly
+  // never double-fires an action. iOS seek actions are set to
+  // null (not registered) so previous/next stay the forward/back
+  // controls instead of iOS favoring +/-10s skips.
+  const applyHandlers = useCallback(() => {
+    const wrap = (
+      action: MediaSessionAction,
+    ): MediaSessionActionHandler => (details) =>
+      dispatch(action, details);
+
+    safeSetHandler('play', wrap('play'));
+    safeSetHandler('pause', wrap('pause'));
+    safeSetHandler('stop', wrap('stop'));
+    safeSetHandler('previoustrack', wrap('previoustrack'));
+    safeSetHandler('nexttrack', wrap('nexttrack'));
+    if (isIOS()) {
+      safeSetHandler('seekbackward', null);
+      safeSetHandler('seekforward', null);
+    } else {
+      safeSetHandler('seekbackward', wrap('seekbackward'));
+      safeSetHandler('seekforward', wrap('seekforward'));
+    }
+    safeSetHandler('seekto', wrap('seekto'));
+  }, [dispatch]);
+
+  // Register action handlers for the active session.
+  useEffect(() => {
+    if (!active) return;
+    const native = isNative();
+    if (!isSupported() && !native) return;
 
     // Web handlers are skipped in the Capacitor shell: the
     // native plugin owns action dispatch there, and registering
     // both can double-fire seekBy/nexttrack when the OS also
     // surfaces the WebView's media session.
     if (isSupported() && !native) {
-      const wrap = (
-        action: MediaSessionAction,
-      ): MediaSessionActionHandler => (details) =>
-        dispatch(action, details);
-
-      safeSetHandler('play', wrap('play'));
-      safeSetHandler('pause', wrap('pause'));
-      safeSetHandler('stop', wrap('stop'));
-      safeSetHandler('previoustrack', wrap('previoustrack'));
-      safeSetHandler('nexttrack', wrap('nexttrack'));
-      safeSetHandler('seekbackward', wrap('seekbackward'));
-      safeSetHandler('seekforward', wrap('seekforward'));
-      safeSetHandler('seekto', wrap('seekto'));
+      applyHandlers();
     }
 
     if (native) {
@@ -217,7 +247,16 @@ export const useMediaSession = ({
         });
       }
     };
-  }, [active, updatePositionState]);
+  }, [active, applyHandlers, dispatch]);
+
+  // iOS ignores handlers registered before the <audio> element is
+  // actually playing (Now Playing), so re-apply them each time
+  // playback starts. Web only; the native plugin path is untouched.
+  useEffect(() => {
+    if (!active || !subscribePlaybackStart) return;
+    if (!isSupported() || isNative()) return;
+    return subscribePlaybackStart(applyHandlers);
+  }, [active, subscribePlaybackStart, applyHandlers]);
 
   // Metadata sync (only when the displayed values actually change).
   useEffect(() => {

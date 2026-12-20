@@ -42,3 +42,26 @@ export const isPreviewDeploy = (): boolean =>
  */
 export const isNoteSharingEnabled = (): boolean =>
   import.meta.env.DEV || isPreviewDeploy();
+
+/**
+ * True on iPhone, iPad and iPod — including iPadOS 13+, whose
+ * Safari reports a desktop `MacIntel` platform but is a
+ * multi-touch device (real Macs report `maxTouchPoints` 0).
+ * Used for the Media Session iOS quirks (no seek handlers);
+ * UA-based on purpose, because registering an unsupported
+ * action never throws, so it cannot be feature-tested.
+ */
+export const isIOS = (): boolean => {
+  try {
+    if (typeof navigator === 'undefined') return false;
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent ?? '')) {
+      return true;
+    }
+    return (
+      navigator.platform === 'MacIntel' &&
+      (navigator.maxTouchPoints ?? 0) > 1
+    );
+  } catch {
+    return false;
+  }
+};

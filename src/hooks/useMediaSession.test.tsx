@@ -8,6 +8,7 @@ import {
   type MediaSessionPosition,
   type UseMediaSessionParams,
 } from './useMediaSession';
+import * as platform from '../utils/platform';
 import {
   stubMediaSession,
   type MediaSessionStub,
@@ -51,6 +52,13 @@ const METADATA: MediaSessionMetadata = {
   album: 'Bible Audio',
 };
 
+vi.mock('../utils/platform', async () => {
+  const actual = await vi.importActual<
+    typeof import('../utils/platform')
+  >('../utils/platform');
+  return { ...actual, isIOS: vi.fn(() => false) };
+});
+
 let session: MediaSessionStub;
 
 const setup = (
@@ -79,6 +87,7 @@ const dispatch = (
 describe('useMediaSession', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(platform.isIOS).mockReturnValue(false);
     session = stubMediaSession();
     vi.stubGlobal('MediaMetadata', FakeMediaMetadata);
   });
@@ -247,6 +256,175 @@ describe('useMediaSession', () => {
       controls: makeControls(),
     });
     expect(navigator.mediaSession.playbackState).toBe('none');
+  });
+
+  describe('iOS seek handlers', () => {
+    const SEEK: MediaSessionAction[] = [
+      'seekbackward',
+      'seekforward',
+    ];
+
+    it('keeps all eight handlers on non-iOS', () => {
+      setup();
+      expect(session.handlers.size).toBe(ALL_ACTIONS.length);
+      for (const action of ALL_ACTIONS) {
+        expect(session.handlers.has(action)).toBe(true);
+      }
+    });
+
+    it('omits seekbackward/seekforward on iOS', () => {
+      vi.mocked(platform.isIOS).mockReturnValue(true);
+      setup();
+      for (const action of SEEK) {
+        expect(session.handlers.has(action)).toBe(false);
+      }
+      for (const action of ALL_ACTIONS) {
+        if (SEEK.includes(action)) continue;
+        expect(session.handlers.has(action)).toBe(true);
+      }
+    });
+
+    it('treats iPadOS (Mac UA + multi-touch) as iOS', () => {
+      // Real isIOS() against a desktop-class iPad navigator.
+      vi.mocked(platform.isIOS).mockImplementation(
+        () =>
+          navigator.platform === 'MacIntel' &&
+          navigator.maxTouchPoints > 1,
+      );
+      vi.spyOn(navigator, 'platform', 'get').mockReturnValue(
+        'MacIntel',
+      );
+      vi.spyOn(
+        navigator,
+        'maxTouchPoints',
+        'get',
+      ).mockReturnValue(5);
+      setup();
+      expect(session.handlers.has('seekbackward')).toBe(false);
+      expect(session.handlers.has('seekforward')).toBe(false);
+      expect(session.handlers.has('nexttrack')).toBe(true);
+      vi.restoreAllMocks();
+    });
+
+    it('still dispatches next/previous on iOS', () => {
+      vi.mocked(platform.isIOS).mockReturnValue(true);
+      const controls = makeControls();
+      setup({ controls });
+      dispatch('nexttrack');
+      dispatch('previoustrack');
+      expect(controls.nextTrack).toHaveBeenCalledTimes(1);
+      expect(controls.previousTrack).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('subscribePlaybackStart', () => {
+    const makeSubscribe = () => {
+      const listeners = new Set<() => void>();
+      const unsubscribe = vi.fn();
+      const subscribe = vi.fn((cb: () => void) => {
+        listeners.add(cb);
+        return () => {
+          unsubscribe();
+          listeners.delete(cb);
+        };
+      });
+      const fire = () => listeners.forEach((cb) => cb());
+      return { subscribe, fire, unsubscribe, listeners };
+    };
+
+    it('re-registers handlers cleared before playback start', () => {
+      const { subscribe, fire } = makeSubscribe();
+      setup({ subscribePlaybackStart: subscribe });
+      expect(subscribe).toHaveBeenCalledTimes(1);
+
+      session.handlers.clear();
+      fire();
+      expect(session.handlers.size).toBe(ALL_ACTIONS.length);
+    });
+
+    it('re-applies the iOS rule on playback start', () => {
+      vi.mocked(platform.isIOS).mockReturnValue(true);
+      const { subscribe, fire } = makeSubscribe();
+      setup({ subscribePlaybackStart: subscribe });
+      session.handlers.clear();
+      fire();
+      expect(session.handlers.has('seekbackward')).toBe(false);
+      expect(session.handlers.has('seekforward')).toBe(false);
+      expect(session.handlers.has('play')).toBe(true);
+    });
+
+    it('never double-fires an action after re-applying', () => {
+      const controls = makeControls();
+      const { subscribe, fire } = makeSubscribe();
+      setup({ controls, subscribePlaybackStart: subscribe });
+      fire();
+      fire();
+      dispatch('play');
+      dispatch('nexttrack');
+      expect(controls.play).toHaveBeenCalledTimes(1);
+      expect(controls.nextTrack).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-applied handlers use the latest controls', () => {
+      const first = makeControls();
+      const second = makeControls();
+      const { subscribe, fire } = makeSubscribe();
+      const { rerender } = setup({
+        controls: first,
+        subscribePlaybackStart: subscribe,
+      });
+      rerender({
+        active: true,
+        isPlaying: true,
+        metadata: null,
+        controls: second,
+        subscribePlaybackStart: subscribe,
+      });
+      fire();
+      dispatch('pause');
+      expect(first.pause).not.toHaveBeenCalled();
+      expect(second.pause).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not throw when the platform rejects a handler', () => {
+      const { subscribe, fire } = makeSubscribe();
+      setup({ subscribePlaybackStart: subscribe });
+      vi.spyOn(
+        navigator.mediaSession,
+        'setActionHandler',
+      ).mockImplementation(() => {
+        throw new Error('NotSupportedError');
+      });
+      expect(() => fire()).not.toThrow();
+    });
+
+    it('unsubscribes on unmount and when going inactive', () => {
+      const { subscribe, unsubscribe, listeners } =
+        makeSubscribe();
+      const { rerender, unmount } = setup({
+        subscribePlaybackStart: subscribe,
+      });
+      expect(listeners.size).toBe(1);
+
+      rerender({
+        active: false,
+        isPlaying: false,
+        metadata: null,
+        controls: makeControls(),
+        subscribePlaybackStart: subscribe,
+      });
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      expect(listeners.size).toBe(0);
+
+      unmount();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not subscribe while inactive', () => {
+      const { subscribe } = makeSubscribe();
+      setup({ active: false, subscribePlaybackStart: subscribe });
+      expect(subscribe).not.toHaveBeenCalled();
+    });
   });
 
   describe('setPositionState validation', () => {
