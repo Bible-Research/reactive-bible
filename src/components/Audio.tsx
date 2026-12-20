@@ -305,12 +305,29 @@ const Audio = () => {
     };
   }, [isPlaylistMode, playlist.audio, audioRef]);
 
+  // "Audio actually started" signal for the media session: iOS
+  // ignores handlers set before the element is Now Playing, so the
+  // hook re-applies them on each Howl `play`. Identity only
+  // changes with the active Howl.
+  const mediaHowl = isPlaylistMode ? playlist.audio : audio;
+  const subscribePlaybackStart = useCallback(
+    (cb: () => void) => {
+      if (!mediaHowl) return () => undefined;
+      mediaHowl.on("play", cb);
+      return () => {
+        mediaHowl.off("play", cb);
+      };
+    },
+    [mediaHowl],
+  );
+
   useMediaSession({
     active: mediaActive,
     isPlaying: mediaIsPlaying,
     metadata: mediaMetadata,
     controls: mediaControls,
     getPosition: getMediaPosition,
+    subscribePlaybackStart,
   });
 
   const handlePlaylistClose = () => {

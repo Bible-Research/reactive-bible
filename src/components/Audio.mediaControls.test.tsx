@@ -389,4 +389,50 @@ describe('Audio media session track controls', () => {
     pressTrackButton('previoustrack');
     expect(howl._pos).toBe(0);
   });
+
+  it('re-applies every handler when the Howl emits play', async () => {
+    const howl = await renderAndStartPlayback();
+    // Let the queued 'play' event from the start settle first.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    session.handlers.clear();
+
+    act(() => {
+      howl.emit('play', 1);
+    });
+
+    for (const action of [
+      'play',
+      'pause',
+      'stop',
+      'previoustrack',
+      'nexttrack',
+      'seekto',
+    ] as const) {
+      expect(session.handlers.has(action)).toBe(true);
+    }
+    // The re-applied handler still drives the live controls.
+    act(() => {
+      howl.seek(12);
+    });
+    session.handlers.get('pause')?.({ action: 'pause' });
+    expect(howl._playing).toBe(false);
+  });
+
+  it('stops re-applying handlers once the player closes', async () => {
+    const howl = await renderAndStartPlayback();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      screen.getByTitle('Close player').click();
+    });
+    await waitFor(() => expect(session.handlers.size).toBe(0));
+
+    act(() => {
+      howl.emit('play', 1);
+    });
+    expect(session.handlers.size).toBe(0);
+  });
 });

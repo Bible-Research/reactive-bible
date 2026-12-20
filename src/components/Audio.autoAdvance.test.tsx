@@ -404,6 +404,70 @@ describe('Audio chapter auto-advance', () => {
     },
   );
 
+  it('re-applies media session handlers when the adopted ' +
+    'next chapter starts playing', async () => {
+      const session: MediaSessionStub = stubMediaSession();
+      vi.stubGlobal(
+        'MediaMetadata',
+        class {
+          init: unknown;
+          constructor(init: unknown) {
+            this.init = init;
+          }
+        },
+      );
+      try {
+        renderPlayer();
+        await act(async () => {
+          screen.getByTitle('Play audio').click();
+        });
+        await waitFor(() =>
+          expect(FakeHowl.instances.length).toBeGreaterThan(0),
+        );
+        const first = FakeHowl.instances[0];
+        act(() => {
+          first.emit('load');
+        });
+        await waitFor(() => expect(first._playing).toBe(true));
+        await waitFor(() =>
+          expect(FakeHowl.instances.length).toBe(2),
+        );
+        const preloaded = FakeHowl.instances[1];
+        act(() => {
+          preloaded.emit('load');
+        });
+
+        await act(async () => {
+          first.emit('end', 0);
+          await Promise.resolve();
+        });
+        await waitFor(() =>
+          expect(
+            useBibleStore.getState().activeChapter,
+          ).toBe(4),
+        );
+
+        // Simulate the OS dropping the handlers across the
+        // inter-chapter gap, then wait for the adopted Howl to
+        // actually start playing.
+        session.handlers.clear();
+        await waitFor(
+          () => expect(preloaded._playing).toBe(true),
+          { timeout: 4000 },
+        );
+        await waitFor(() =>
+          expect(session.handlers.has('nexttrack')).toBe(true),
+        );
+        expect(session.handlers.has('play')).toBe(true);
+        expect(session.handlers.has('pause')).toBe(true);
+        expect(session.handlers.has('previoustrack')).toBe(true);
+      } finally {
+        session.restore();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it('a doubled end event on the finished Howl does not ' +
     're-advance and orphan the adopted chapter', async () => {
       // A Howl carrying two sounds (e.g. after an overlapping
