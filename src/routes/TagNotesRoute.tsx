@@ -466,6 +466,12 @@ export default function TagNotesRoute() {
           left: 0,
           right: 0,
           paddingTop: HEADER_HEIGHT,
+          // Above the cards' z-index:1 action rows (the
+          // overlay's transform makes it its own stacking
+          // context, so the tag dropdown inside it can only
+          // win over them through this) yet below MyHeader
+          // (Mantine Header: 100).
+          zIndex: 2,
           transform: headerVisible
             ? 'translateY(0)'
             : 'translateY(-100%)',
