@@ -24,16 +24,10 @@ const RESIZE_OBSERVER_PATTERN = /ResizeObserver loop/;
 // in the graceful path. Unhandled network rejections keep
 // error level: reaching GlobalHandlers means a missing catch,
 // which is still a bug.
-// Newer Chrome appends the request origin to the TypeError
-// message — 'Failed to fetch (bibleresearch.vercel.app)' —
-// so the match tolerates a trailing parenthetical. The
-// stale-chunk variant ('Failed to fetch dynamically imported
-// module: …') must NOT match: it is a deploy artifact, not
-// connectivity, and the chunk-load drop above already owns it.
-const NETWORK_FAILURE_PATTERN =
-  /^(?:Failed to fetch|Load failed)(?: \(.*\))?$|^NetworkError/;
 const isNetworkFailure = (err: TypeError): boolean =>
-  NETWORK_FAILURE_PATTERN.test(err.message);
+  err.message === 'Failed to fetch' ||
+  err.message === 'Load failed' ||
+  err.message.startsWith('NetworkError');
 
 /**
  * `beforeSend` filter for `Sentry.init`. Drops the app's
@@ -65,27 +59,17 @@ const isNetworkFailure = (err: TypeError): boolean =>
  *
  * ClientInputError is deliberately NOT dropped — a malformed
  * request is a bug worth reporting. TypeError network failures
- * ('Failed to fetch' — newer Chrome appends the request origin
- * in parens — 'Load failed', 'NetworkError…') are kept
+ * ('Failed to fetch', 'Load failed', 'NetworkError…') are kept
  * but tagged `errorKind: network` for routing; ones reported
  * through `captureHandledError` (`reportType: handled-api`)
  * are additionally downgraded to warning — handled
  * connectivity noise, like `ConflictError`, stays out of the
  * error queue without losing the event.
- *
- * `reportType: user-report` events (the "Contact developer"
- * flow) return early: their note text lives in event.message
- * and is user-controlled — a user quoting the very error they
- * saw ('Loading chunk 3 failed', 'ResizeObserver loop') must
- * not trip the noise filters.
  */
 export function sentryBeforeSend(
   event: ErrorEvent,
   hint: EventHint
 ): ErrorEvent | null {
-  if (event.tags?.reportType === 'user-report') {
-    return event;
-  }
   const err = hint.originalException;
   // GlobalHandlers' window.onerror path produces message-only
   // events: originalException is undefined and the error text
