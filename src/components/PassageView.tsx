@@ -538,9 +538,14 @@ const PassageView = () => {
   // saved reading position).
   useEffect(() => {
     const prefetch = () => {
-      // Prefetch current chapter audio.
+      // Prefetch current chapter audio — the oracle gates on
+      // the AUDIO fileset's own bible coverage, resolved via
+      // the live translations list.
       void prefetchAudioUrl(
-        activeBookId, activeChapter, resolvedAudioFilesetId
+        activeBookId,
+        activeChapter,
+        resolvedAudioFilesetId,
+        useBibleStore.getState().translations,
       );
 
       // Prefetch the next chapter's audio — via
@@ -566,6 +571,7 @@ const PassageView = () => {
             tls,
             storedTextId,
           )?.filesetId ?? null,
+          tls,
         );
       }
     };

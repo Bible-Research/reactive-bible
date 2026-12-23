@@ -1,11 +1,18 @@
 import type { StateCreator } from 'zustand';
 import { fetchBibleStructure } from '../../api';
-import { findTranslationByFilesetId } from '../../utils/filesetGroups';
+import {
+  findTranslationByFilesetId,
+  groupFilesets,
+  splitCodec,
+} from '../../utils/filesetGroups';
 import {
   getCachedStructure,
   cacheStructure,
 } from '../../utils/cacheManager';
 import { setActiveStructure } from '../../utils/bookNameRegistry';
+import {
+  registerStructureCoverage,
+} from '../../utils/structureCoverage';
 import { captureHandledError } from '../../utils/errorReporter';
 import type { BibleStructure, Translation } from '../../types';
 import type { BibleState } from '../../store';
@@ -61,6 +68,42 @@ const catalogLangFor = (iso?: string): string | undefined => {
  */
 const inflight = new Map<string, Promise<void>>();
 
+/**
+ * Test hook: a held-open fetch leaves its entry forever —
+ * module state must not leak into the next test's dedupe.
+ */
+export const resetStructureInflightForTests = (): void => {
+  inflight.clear();
+};
+
+/**
+ * Mirrors the backend's `FILESET_ID_RE`
+ * (`bible/utils/request_params.py`) — a ':'-bearing product id
+ * or otherwise malformed id is a guaranteed
+ * 400 `invalid_parameter`, so it must never reach the wire.
+ */
+const FILESET_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+
+/**
+ * Owner lookup with one extra tolerance over
+ * `findTranslationByFilesetId`: legacy two-part '{abbr}:{n}'
+ * selections predate the '{abbr}:{kind}:{n}' product grammar,
+ * so a stored id whose prefix is a listing abbr still
+ * resolves its translation — the owner's member fileset id
+ * can then drive the fetch even though the ':'-bearing
+ * stored form is a guaranteed 400 on the wire.
+ */
+const resolveTextOwner = (
+  storedId: string,
+  translations: Translation[],
+): Translation | null =>
+  findTranslationByFilesetId(storedId, translations) ??
+  (storedId.includes(':')
+    ? translations.find(
+        (t) => t.abbr === storedId.split(':')[0],
+      ) ?? null
+    : null);
+
 export interface StructureSlice {
   /**
    * Resolved structures keyed by bible abbr. Testament-split
@@ -81,13 +124,32 @@ export interface StructureSlice {
    * was fetchable) — UI callers fire-and-forget it.
    */
   loadStructure: () => Promise<void>;
+  /**
+   * SWR-fill `structureByBible` for the bible OWNING an
+   * arbitrary selection id (used to warm the abbr-keyed
+   * coverage oracle for the selected AUDIO version, whose
+   * bible may differ from the read version's). Never touches
+   * `activeStructureKey` or the display layer — coverage only.
+   * The bundled catalogs are deliberately not staged here: a
+   * full-canon catalog would wrongly mark a partial-coverage
+   * audio bible covered.
+   */
+  ensureStructure: (
+    selectionId: string | null
+  ) => Promise<void>;
 }
 
 export const createStructureSlice: StateCreator<
   BibleState,
   [],
   [],
-  Pick<BibleState, 'structureByBible' | 'activeStructureKey' | 'loadStructure'>
+  Pick<
+    BibleState,
+    | 'structureByBible'
+    | 'activeStructureKey'
+    | 'loadStructure'
+    | 'ensureStructure'
+  >
 > = (set, get) => ({
   structureByBible: {},
   activeStructureKey: null,
@@ -102,11 +164,10 @@ export const createStructureSlice: StateCreator<
       return Promise.resolve();
     }
 
-    const owner: Translation | null =
-      findTranslationByFilesetId(
-        activeTextFilesetId,
-        translations,
-      );
+    const owner = resolveTextOwner(
+      activeTextFilesetId,
+      translations,
+    );
     // The structure endpoint takes a fileset id or the
     // bible's listing abbr — never a grouped product id:
     // '{abbr}:{kind}:{n}' carries a ':' that the backend's
@@ -146,67 +207,171 @@ export const createStructureSlice: StateCreator<
 
     const existing = inflight.get(activeTextFilesetId);
     if (existing) return existing;
-    // Promise.resolve first: a synchronous throw from the
-    // client layer (module-mocked api barrel, offline guard)
-    // must degrade into the warn path, not crash the loader.
-    const p = Promise.resolve()
-      .then(() => fetchBibleStructure(abbr))
-      .then((structure) => {
-        // A malformed resolution (or a test mock returning
-        // undefined) must take the warn path — applying it
-        // would crash the registry on `structure.books`.
-        if (!Array.isArray(structure?.books)) {
-          throw new Error('Malformed bible structure response');
-        }
-        // An empty coverage body is an upstream anomaly the
-        // backend refuses to cache — applying it would grey
-        // out every book, so it takes the same warn path as
-        // a failed fetch: the staged/previous structure
-        // keeps rendering.
-        if (structure.books.length === 0) {
-          throw new Error('Empty bible structure response');
-        }
-        // Re-resolve the owner at landing: the translations
-        // list may have arrived mid-flight, upgrading the
-        // key from the fileset id to the bible abbr.
-        const landOwner = findTranslationByFilesetId(
+
+    // A ':'-shaped selection that resolves no owner is a
+    // guaranteed wire failure — the backend's FILESET_ID_RE
+    // rejects the ':' outright, and the bare prefix abbr is
+    // not a routable id either (the 'ESV' listing abbr
+    // 404s). Skip the fetch: the staged/previous structure
+    // keeps rendering and the subscription re-kicks the
+    // moment the translations list lands. Not registered
+    // in `inflight`, so that re-kick always fires fresh.
+    if (!owner && activeTextFilesetId.includes(':')) {
+      console.warn(
+        'Bible structure fetch skipped: ' +
+          'unresolvable selection ' +
+          JSON.stringify(activeTextFilesetId),
+      );
+      return Promise.resolve();
+    }
+
+    // The wire id prefers a concrete text member of the
+    // owner's option over the bare listing abbr: a member
+    // fileset id routes on every backend (the ESV listing
+    // abbr 'ESV' 404s where the registered fileset id
+    // 'ENGESV_API' answers), while a listing abbr only
+    // resolves where the provider registry knows the alias.
+    // The abbr-shaped member wins when present — the bundled
+    // KJV structure branch is keyed on the exact 'ENGKJV'
+    // id, whose _ET siblings would return DBT's all-caps
+    // names — else a byTestament slot winner (always a
+    // whole-bible member) or the first member.
+    const textOption = owner ? groupFilesets(owner).text : null;
+    const slotMap =
+      textOption?.byTestament.NT ?? textOption?.byTestament.OT;
+    const memberId =
+      (textOption?.members.includes(abbr) ? abbr : undefined) ??
+      (slotMap ? Object.values(slotMap)[0] : undefined) ??
+      textOption?.members[0];
+    const fetchId = memberId ?? abbr;
+    if (!FILESET_ID_RE.test(fetchId)) {
+      // The stored selection can't resolve to a routable id —
+      // the staged/previous structure keeps rendering and the
+      // re-kick on the next fileset/translations change
+      // retries. Warn only: this is local data drift, not an
+      // API failure worth a Sentry event.
+      console.warn(
+        'Bible structure fetch skipped: ' +
+          'unresolvable fileset id ' +
+          JSON.stringify(fetchId),
+      );
+      return Promise.resolve();
+    }
+
+    return runStructureFetch({
+      inflightKey: activeTextFilesetId,
+      fetchId,
+      reportAbbr: abbr,
+      // Re-resolve the owner at landing: the translations
+      // list may have arrived mid-flight, upgrading the
+      // key from the fileset id to the bible abbr.
+      resolveLanding: () => {
+        const landOwner = resolveTextOwner(
           activeTextFilesetId,
           get().translations,
         );
-        const landAbbr = landOwner?.abbr ?? abbr;
         const landLang = catalogLangFor(
           landOwner?.language_iso,
         );
-        // A degraded body (English names after a failed
-        // SWORD canonical-name overlay — backend `no-store`)
-        // applies in memory but must not pin localStorage
-        // for 24h: it recovers as soon as the overlay does.
-        if (!structure.degraded) {
-          cacheStructure(landAbbr, structure);
-        }
-        applyStructure(
-          landAbbr,
-          structure,
-          landLang ? BUNDLED_CATALOGS[landLang] : undefined,
-          set,
-          get,
+        return {
+          abbr: landOwner?.abbr ?? abbr,
+          fallback:
+            landLang ? BUNDLED_CATALOGS[landLang] : undefined,
+        };
+      },
+      set,
+      get,
+    });
+  },
+
+  ensureStructure: (selectionId) => {
+    // Bundled-KJV audio (wordpocket) is always covered — the
+    // oracle never needs its structure, so skip the fetch.
+    if (
+      !selectionId ||
+      selectionId === 'ENGKJV' ||
+      selectionId.startsWith('ENGKJV:')
+    ) {
+      return Promise.resolve();
+    }
+    const { translations, structureByBible } = get();
+    const owner = resolveTextOwner(selectionId, translations);
+    const abbr = owner?.abbr ?? selectionId.split(':')[0];
+
+    // Staged tiers only — never a bundled catalog: a full-canon
+    // catalog would wrongly mark a partial-coverage audio bible
+    // covered and poison the prefetch oracle.
+    const staged =
+      structureByBible[abbr] ??
+      structureByBible[selectionId] ??
+      getCachedStructure(abbr) ??
+      getCachedStructure(selectionId);
+    if (staged) {
+      // applyStructure's activeStructureKey guard keeps the
+      // display layer pointed at the read version — this fills
+      // coverage data only. When the audio owner IS the active
+      // bible the apply still touches the display layer, so
+      // pass the bundled fallback too or the uncovered-book
+      // names loadStructure installed would be wiped. The
+      // oracle indexes only `structure` — a bundled fallback
+      // can never poison coverage.
+      const stagedLang = catalogLangFor(owner?.language_iso);
+      applyStructure(
+        abbr,
+        staged,
+        stagedLang ? BUNDLED_CATALOGS[stagedLang] : undefined,
+        set,
+        get,
+      );
+      return Promise.resolve();
+    }
+
+    const inflightKey = `ensure:${abbr}`;
+    const existing = inflight.get(inflightKey);
+    if (existing) return existing;
+
+    // Routable fetch id: the endpoint resolves coverage at
+    // bible level, so ANY member of the owning translation
+    // answers — prefer the selection's own base id, then the
+    // owner's listed filesets, so ':'-shaped product ids and
+    // bare abbrs never reach the wire.
+    const candidates = [
+      splitCodec(selectionId).baseId,
+      ...(owner?.filesets ?? []).map((f) => f.id),
+    ];
+    const fetchId = candidates.find((id) =>
+      FILESET_ID_RE.test(id)
+    );
+    if (!fetchId) {
+      console.warn(
+        'Bible structure fetch skipped: ' +
+          'unresolvable selection ' +
+          JSON.stringify(selectionId),
+      );
+      return Promise.resolve();
+    }
+
+    return runStructureFetch({
+      inflightKey,
+      fetchId,
+      reportAbbr: abbr,
+      resolveLanding: () => {
+        const landOwner = resolveTextOwner(
+          selectionId,
+          get().translations,
         );
-      })
-      .catch((error) => {
-        // Failure keeps the staged/previous structure — the
-        // greyed-coverage UI self-corrects on the next load.
-        console.warn('Bible structure fetch failed:', error);
-        captureHandledError(
-          error,
-          'Bible structure fetch',
-          { abbr }
+        const landLang = catalogLangFor(
+          landOwner?.language_iso,
         );
-      })
-      .finally(() => {
-        inflight.delete(activeTextFilesetId);
-      });
-    inflight.set(activeTextFilesetId, p);
-    return p;
+        return {
+          abbr: landOwner?.abbr ?? abbr,
+          fallback:
+            landLang ? BUNDLED_CATALOGS[landLang] : undefined,
+        };
+      },
+      set,
+      get,
+    });
   },
 });
 
@@ -233,10 +398,90 @@ const applyStructure = (
   if (get().activeStructureKey === abbr) {
     setActiveStructure(structure, fallback);
   }
+  // Coverage registry for EVERY applied abbr, not just the
+  // active one — the audio-path oracle
+  // (utils/structureCoverage) consults the owning bible's
+  // coverage even when it isn't the read version.
+  registerStructureCoverage(abbr, structure);
   set((state) => ({
     structureByBible: {
       ...state.structureByBible,
       [abbr]: structure,
     },
   }));
+};
+
+/**
+ * Shared fetch tier for `loadStructure`/`ensureStructure`:
+ * fetch -> validate -> localStorage pin (non-degraded) ->
+ * apply, with warn-only failure and in-flight dedupe owned by
+ * the caller via `inflightKey`. `resolveLanding` runs when the
+ * response lands so a mid-flight translations update can still
+ * upgrade the key from a fileset id to the bible abbr;
+ * `reportAbbr` labels the Sentry extras with the request-time
+ * abbr.
+ */
+const runStructureFetch = (opts: {
+  inflightKey: string;
+  fetchId: string;
+  reportAbbr: string;
+  resolveLanding: () => {
+    abbr: string;
+    fallback?: BibleStructure;
+  };
+  set: (fn: (s: BibleState) => Partial<BibleState>) => void;
+  get: () => BibleState;
+}): Promise<void> => {
+  const { inflightKey, fetchId, set, get } = opts;
+  // Promise.resolve first: a synchronous throw from the
+  // client layer (module-mocked api barrel, offline guard)
+  // must degrade into the warn path, not crash the loader.
+  const p = Promise.resolve()
+    .then(() => fetchBibleStructure(fetchId))
+    .then((structure) => {
+      // A malformed resolution (or a test mock returning
+      // undefined) must take the warn path — applying it
+      // would crash the registry on `structure.books`.
+      if (!Array.isArray(structure?.books)) {
+        throw new Error('Malformed bible structure response');
+      }
+      // An empty coverage body is an upstream anomaly the
+      // backend refuses to cache — applying it would grey
+      // out every book, so it takes the same warn path as
+      // a failed fetch: the staged/previous structure
+      // keeps rendering.
+      if (structure.books.length === 0) {
+        throw new Error('Empty bible structure response');
+      }
+      const landing = opts.resolveLanding();
+      // A degraded body (English names after a failed
+      // SWORD canonical-name overlay — backend `no-store`)
+      // applies in memory but must not pin localStorage
+      // for 24h: it recovers as soon as the overlay does.
+      if (!structure.degraded) {
+        cacheStructure(landing.abbr, structure);
+      }
+      applyStructure(
+        landing.abbr,
+        structure,
+        landing.fallback,
+        set,
+        get,
+      );
+    })
+    .catch((error) => {
+      // Failure keeps the staged/previous structure — the
+      // greyed-coverage UI self-corrects on the next load.
+      console.warn('Bible structure fetch failed:', error);
+      captureHandledError(
+        error,
+        'Bible structure fetch',
+        { abbr: opts.reportAbbr, filesetId: fetchId }
+      );
+    })
+    .finally(() => {
+      inflight.delete(inflightKey);
+    });
+  inflight.set(inflightKey, p);
+  return p;
 };

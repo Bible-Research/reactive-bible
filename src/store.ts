@@ -59,6 +59,15 @@ export interface BibleState {
    * Idempotent + in-flight deduped.
    */
   loadStructure: () => void;
+  /**
+   * SWR-fill `structureByBible` for the bible owning an
+   * arbitrary selection id — warms the abbr-keyed coverage
+   * oracle (utils/structureCoverage) for the selected AUDIO
+   * version without touching the display layer.
+   */
+  ensureStructure: (
+    selectionId: string | null
+  ) => Promise<void>;
   /** USFM book code (e.g. "JHN") — canonical passage identity. */
   activeBookId: string;
   activeChapter: number;
@@ -174,6 +183,15 @@ export interface BibleState {
    */
   bookTitleMarquee: boolean;
   setBookTitleMarquee: (enabled: boolean) => void;
+  /**
+   * Persisted "confirm before reordering notes" preference
+   * (default ON — a Sentry user report asked for the check).
+   * When ON, tag-page reorder actions (order-menu moves and
+   * drag reorder) first open a confirm modal; the /settings
+   * toggle lets the user skip it.
+   */
+  confirmNoteReorder: boolean;
+  setConfirmNoteReorder: (enabled: boolean) => void;
   setActiveBookAndChapter: (
     activeBookId: string,
     activeChapter: number
@@ -290,6 +308,7 @@ export const initialState = {
   pendingScrollVerse: null as VerseRef | null,
   headerVisible: true,
   bookTitleMarquee: true,
+  confirmNoteReorder: true,
   structureByBible: {} as Record<string, api.BibleStructure>,
   activeStructureKey: null as string | null,
 };
@@ -408,6 +427,8 @@ export const useBibleStore = createWithEqualityFn<BibleState>()(
       setHeaderVisible: (headerVisible) => set({ headerVisible }),
       setBookTitleMarquee: (bookTitleMarquee) =>
         set({ bookTitleMarquee }),
+      setConfirmNoteReorder: (confirmNoteReorder) =>
+        set({ confirmNoteReorder }),
       setPreferredNoteLanguage: (preferredNoteLanguage) =>
         set({ preferredNoteLanguage }),
       setAutoTranslateNotes: (autoTranslateNotes) =>
@@ -526,7 +547,7 @@ export const useBibleStore = createWithEqualityFn<BibleState>()(
     {
       name: "bible-storage",
       storage: createJSONStorage(() => localStorage),
-      version: 11,
+      version: 12,
       migrate: migratePersistedState,
       partialize: partializeState,
     }
@@ -553,6 +574,31 @@ useBibleStore.subscribe((state, prev) => {
     void state.loadStructure();
   }
 });
+
+// Warm the coverage oracle for the selected AUDIO version too:
+// its owning bible can differ from the read version's
+// (LVSGLU8 text + LAVLVR audio), and audio prefetch/fallback
+// paths gate on the owner's own structure — loaded here via
+// `ensureStructure` the same way `loadStructure` follows the
+// text selection.
+useBibleStore.subscribe((state, prev) => {
+  if (
+    state.activeAudioFilesetId !== prev.activeAudioFilesetId ||
+    (prev.translations.length === 0 &&
+      state.translations.length > 0)
+  ) {
+    void state.ensureStructure(state.activeAudioFilesetId);
+  }
+});
+// Seed for returning users: the persisted translations list
+// and audio fileset id rehydrate synchronously before this
+// subscription registers, so neither trigger ever fires on a
+// cold start — without it the audio coverage oracle stays
+// unknown forever and uncovered-chapter prefetches keep
+// paying guaranteed 404s.
+void useBibleStore
+  .getState()
+  .ensureStructure(useBibleStore.getState().activeAudioFilesetId);
 
 /**
  * Attach the active passage/fileset selection to the Sentry
