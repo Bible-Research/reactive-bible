@@ -48,13 +48,9 @@ if (sentryDsn) {
         createRoutesFromChildren,
         matchRoutes,
       }),
-      // Free tier ~= 50 replays/mo: record only sessions that hit
-      // an error (0 ambient sampling, 1.0 on-error). Text and
-      // media are masked — verse text and notes are user content.
-      Sentry.replayIntegration({
-        maskAllText: true,
-        blockAllMedia: true,
-      }),
+      // Session Replay is deliberately NOT in this array — it is
+      // lazy-loaded and registered below so its recorder stays off
+      // the entry chunk and the startup path.
     ],
     replaysSessionSampleRate: 0,
     replaysOnErrorSampleRate: 1.0,
@@ -70,6 +66,37 @@ if (sentryDsn) {
       /^(?:chrome|moz|safari)(?:-web)?-extension:\/\//,
     ],
   })
+
+  // Free tier ~= 50 replays/mo: record only sessions that hit an
+  // error (0 ambient sampling, 1.0 on-error). The recorder (rrweb)
+  // is fetched from Sentry's CDN as a bundle version-matched to this
+  // SDK once the browser goes idle — keeping it out of the entry
+  // chunk and its DOM-mutation recording off the startup path —
+  // then registered with the same mask-all posture (`maskAllText` +
+  // `blockAllMedia`; verse text and notes are user content). A
+  // failed CDN load (offline, ad-blocker, CSP) is non-fatal: error
+  // reporting still works, the session just has no replay.
+  const loadSessionReplay = () => {
+    void Sentry.lazyLoadIntegration('replayIntegration')
+      .then((replayIntegration) => {
+        Sentry.addIntegration(
+          replayIntegration({
+            maskAllText: true,
+            blockAllMedia: true,
+          }),
+        )
+      })
+      .catch(() => {
+        // Non-fatal — see the comment above.
+      })
+  }
+  // The timeout bounds the deferral so a continuously busy main
+  // thread cannot starve the recorder of every early error.
+  if ('requestIdleCallback' in window) {
+    window.requestIdleCallback(loadSessionReplay, { timeout: 3000 })
+  } else {
+    setTimeout(loadSessionReplay, 0)
+  }
 }
 
 initGlobalErrorHandlers()
