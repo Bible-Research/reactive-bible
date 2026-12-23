@@ -528,7 +528,11 @@ npm test -- src/routes/BibleRoute.test.tsx
   viewport, so the notes never jump. The overlay's measured
   height (`useElementSize` on a padding-less box — its
   ResizeObserver reports contentRect, which excludes
-  padding) feeds the in-content top padding.
+  padding) feeds the in-content top padding. The overlay
+  carries `zIndex: 2` — above the note cards' `zIndex: 1`
+  action rows (so the tag dropdown, rendered in-place inside
+  the overlay's transform stacking context, is never covered
+  when scrolling up) and below MyHeader (Mantine Header, 100).
 
 **TagManagementRoute** (`src/routes/TagManagementRoute.tsx`):
 - Hierarchical `TagTree` + `CreateTagModal`/`EditTagModal`;

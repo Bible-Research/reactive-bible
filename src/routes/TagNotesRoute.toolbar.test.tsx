@@ -124,6 +124,9 @@ describe('TagNotesRoute toolbar scroll-hide', () => {
       // The container is full-height in BOTH states — resizing
       // it is what made the notes jump when the chrome hid.
       expect(container?.style.height).toBe('100vh');
+      // Stacks above the notes' z-index:1 action rows so the
+      // tag dropdown is never painted under them.
+      expect(toolbar.style.zIndex).toBe('2');
 
       // Simulates MyHeader hiding itself on a deliberate
       // downward scroll.
