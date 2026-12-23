@@ -90,7 +90,10 @@ whose head SHA was never merged into `staging`, and the
   ``_Promoted from `staging` (PR #<staging PR number>)_``
   — the marker the What's-on-staging checklist uses to
   drop the staged entry; it's the only link that survives
-  a renamed or recreated promotion head. The staging merge
+  a renamed or recreated promotion head. A main PR that
+  ships several staged PRs at once must name EVERY one in
+  list form — `(PRs #a, #b, #c)` — or the unnamed entries
+  stick in the checklist as false pending. The staging merge
   auto-deletes the head branch — re-push it first
   (`git push origin <headRefOid>:refs/heads/<branch>`,
   same SHA is fine). `staging` is NOT reset — it keeps
@@ -167,6 +170,13 @@ whose head SHA was never merged into `staging`, and the
   the structure slice pushes updates. Reset via
   `resetActiveStructure()` between tests — async fetches
   otherwise leak state across specs.
+- `src/utils/structureCoverage.ts` — per-abbr coverage
+  registry fed by every `applyStructure`; the audio-path
+  oracle (`isChapterCoveredForFileset`) consults the
+  fileset's OWNING bible, not the active read structure
+  (audio coverage can be narrower — e.g. `LATLVR*` covers
+  Psalms+NT, no Job). Covered-when-unknown; warmed for the
+  selected audio version by `ensureStructure`.
 - `src/i18n/` — UI localization (i18next + react-i18next):
   `index.ts` exports `initI18n` (awaited in `main.tsx` before
   first render), `changeUiLanguage`, `resolveUiLanguage`
@@ -279,12 +289,12 @@ whose head SHA was never merged into `staging`, and the
   computes the pending-promotion set (approximating
   `promote-to-main.yml`: head-branch keyed head-SHA /
   merged_at comparison, plus a `Promoted from staging
-  (PR #N)` body-marker match — the only signal that survives
-  a renamed promotion head, whose staged SHAs never enter
-  the promotion PR's commit graph) from the
-  unauthenticated GitHub pulls API, and `StagingChecklistModal`
-  renders each PR's `## UI verification / QC` steps as
-  session-local checkboxes.
+  (PR #N)` / `(PRs #a, #b)` body-marker match — the only
+  signal that survives a renamed promotion head, whose
+  staged SHAs never enter the promotion PR's commit graph)
+  from the unauthenticated GitHub pulls API, and
+  `StagingChecklistModal` renders each PR's `## UI
+  verification / QC` steps as session-local checkboxes.
 - Keyboard: `/` opens search, `Escape` closes modals.
 
 ## Sentry event-stream contract
@@ -601,8 +611,30 @@ Code conventions:
   previews go missing again, read the commit's Vercel
   status description BEFORE editing this file: no
   status = blocked here, "Canceled by Ignored Build
-  Step" = the dashboard setting.
-  Preview builds carry no `VITE_API_BASE_URL`, so
+  Step" = the dashboard setting, "failure" = a real
+  build error — check `vercel inspect <deploy-url>
+  --logs`.
+- `installCommand` is `npm ci`, NOT the default
+  `npm install`: Vercel's build cache restores the
+  previous deployment's `node_modules`, which
+  patch-package's `postinstall` already edited —
+  `npm install` leaves satisfied packages untouched,
+  so a patch whose content CHANGED can apply
+  neither forward (files not pristine) nor reverse
+  (output differs) and the build dies (staging
+  previews errored 2026-11-27→12-03 on
+  `@mantine+hooks+6.0.22.patch` for exactly this).
+  `npm ci` deletes `node_modules` first, so patches
+  always apply to pristine packages — the cache
+  still speeds up the npm tarball fetch. Editing a
+  file under `patches/` therefore needs no cache
+  purge or Vercel dashboard action.
+  Preview builds get `VITE_API_BASE_URL` from the
+  dashboard (Preview scope) — it points at the
+  Vercel-hosted staging backend
+  (`staging-bibleresearchapi.vercel.app`), so preview
+  API calls go cross-origin there and do NOT touch
+  the prod GAE rewrites; without it,
   `src/config.ts` resolves `API_BASE_URL` to `''` on
   `*.vercel.app` hosts — same-origin `/api` fetches hit
   the vercel.json rewrites on whichever alias is browsed
