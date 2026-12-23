@@ -520,10 +520,19 @@ npm test -- src/routes/BibleRoute.test.tsx
   index + moves), `useNotePlaylist` (audio playlist assembly —
   one item per book+chapter block; its play-from index
   addresses the verse-filtered playlist array by `scope`)
-- The filter/sort toolbar rides on `headerVisible`: it
-  collapses (`Collapse`, aria-hidden) whenever MyHeader
-  slides away on a downward scroll and the notes list
-  flex-grows into the freed space
+- The filter/sort toolbar rides on `headerVisible`: like on
+  `/bible`, it OVERLAYS a fixed, full-height scroll viewport
+  (absolute, slides away via `transform` with MyHeader) while
+  the header/toolbar/player clearance lives inside the
+  scrolled content — toggling the chrome never resizes the
+  viewport, so the notes never jump. The overlay's measured
+  height (`useElementSize` on a padding-less box — its
+  ResizeObserver reports contentRect, which excludes
+  padding) feeds the in-content top padding. The overlay
+  carries `zIndex: 2` — above the note cards' `zIndex: 1`
+  action rows (so the tag dropdown, rendered in-place inside
+  the overlay's transform stacking context, is never covered
+  when scrolling up) and below MyHeader (Mantine Header, 100).
 
 **TagManagementRoute** (`src/routes/TagManagementRoute.tsx`):
 - Hierarchical `TagTree` + `CreateTagModal`/`EditTagModal`;
@@ -1994,7 +2003,29 @@ When user navigates to a chapter, the app automatically prefetches:
 2. **Previous chapter**: Verses + Audio URL
 3. **Next chapter**: Verses + Audio URL
 
-All prefetching happens silently in the background.
+All prefetching happens silently in the background. Every
+prefetch path consults a resolved bible structure before
+requesting — a chapter it doesn't cover is skipped instead
+of firing a guaranteed `book_not_in_fileset` 404:
+
+- **Text paths** (verses prefetch, chapter preload) use
+  `isChapterCovered` (`bookNameRegistry.ts`) — the active
+  read structure.
+- **Audio paths** (`prefetchAudioUrl`, playlist next-item,
+  audio alternates walks) use `isChapterCoveredForFileset`
+  (`utils/structureCoverage.ts`) — the structure of the
+  bible OWNING the audio fileset, which can differ from
+  the read version's coverage (e.g. Job covered by Latvian
+  text but not by the partial-canon `LATLVR*` audio
+  bibles). The registry is populated by every
+  `applyStructure` and warmed for the selected audio
+  version by the `ensureStructure` store action
+  (subscription in `store.ts`); an unloaded owner passes
+  (covered-when-unknown), so only KNOWN gaps are skipped.
+
+A coverage miss that still slips through (structure not
+loaded yet) logs at debug level only — interactive loads
+keep their full logging.
 
 **Benefits**:
 - ✅ Instant playback (no loading delay)
@@ -2775,12 +2806,15 @@ Top header bar with controls.
   un-hide the bars.
 - The same `headerVisible` store flag also gates `BottomNav`
   (slides below the viewport on hide), so both bars move
-  together. On `/bible` the bars overlay a full-height scroll
-  viewport — the AppShell reserves no padding there; instead
-  `PassageView` pads the scrolled CONTENT itself
-  (`layoutChrome.ts` heights), so hiding/showing the bars
-  never reflows (jumps) the text. Other routes still reclaim
-  the AppShell's reserved padding when the chrome hides.
+  together. On `/bible` and `/notes/tag/:tagId` the bars
+  overlay a full-height scroll viewport — the AppShell
+  reserves no padding there (`chromeOverlays` in `App.tsx`);
+  instead `PassageView`/`TagNotesRoute` pad the scrolled
+  CONTENT itself (`layoutChrome.ts` heights +, for notes,
+  the measured toolbar height and `AUDIO_PLAYER_HEIGHT`),
+  so hiding/showing the bars never reflows (jumps) the text.
+  Other routes still reclaim the AppShell's reserved padding
+  when the chrome hides.
 
 ---
 
@@ -3668,7 +3702,7 @@ getAdjacentChapters(
 }
 ```
 
-**`prefetchAudioUrl(book, chapter, filesetId)`**
+**`prefetchAudioUrl(book, chapter, filesetId, translations)`**
 
 Background prefetch of audio URL (silent, non-blocking).
 
@@ -3676,14 +3710,24 @@ Background prefetch of audio URL (silent, non-blocking).
 prefetchAudioUrl(
   book: string,
   chapter: number,
-  filesetId: string | null
+  filesetId: string | null,
+  translations: Translation[] = []
 ): Promise<void>
 ```
 
+- Skips chapters the audio fileset's OWN structure doesn't
+  cover — `isChapterCoveredForFileset`
+  (`utils/structureCoverage.ts`) resolves the fileset's
+  owning bible and checks its coverage (not the active read
+  structure — that approximation leaked 404s whenever audio
+  coverage was narrower than text coverage, e.g. Job on the
+  Psalms+NT `LATLVR` audio bibles). Unknown coverage
+  passes; KJV wordpocket audio is never gated
 - Checks cache first
 - KJV URLs are instant (no API call)
 - Other versions fetch from API
-- Silent failure (logs warning, doesn't throw)
+- Silent failure (coverage misses log debug, other failures
+  warn — never throws)
 
 **`prefetchAdjacentChapters(book, chapter, filesetId)`**
 
@@ -3697,6 +3741,9 @@ prefetchAdjacentChapters(
 ): Promise<void>
 ```
 
+- Skips adjacent chapters the resolved structure doesn't
+  cover (same `isChapterCovered` gate — a guaranteed
+  `book_not_in_fileset` miss never reaches the wire)
 - Improves navigation performance
 - Runs in background
 - Silent failure
