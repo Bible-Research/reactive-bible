@@ -55,12 +55,11 @@ const SWIPE_WHEEL_QUIET_MS = 300;
  * scroller, stopping a horizontal wheel overscroll from
  * becoming Chrome's history back/forward navigation on
  * every render branch while keeping the wheel listener
- * passive; Safari <16 lacks the property, so a
- * non-passive listener + preventDefault() stands in
- * there instead. Presses landing on the
- * ScrollArea's Radix scrollbar
- * (data-orientation) are ignored so a thumb drag never has
- * its pointer capture stolen.
+ * passive; Safari <16 lacks the property, so a non-passive
+ * listener + preventDefault() stands in there instead.
+ * Presses landing on the ScrollArea's Radix scrollbar
+ * (data-orientation) are ignored so a thumb drag never
+ * has its pointer capture stolen.
  */
 export const useChapterSwipe = (
   viewportRef: RefObject<HTMLElement>,
@@ -128,9 +127,13 @@ export const useChapterSwipe = (
     );
     const root = document.documentElement;
     const body = document.body;
-    const prevRootOverscrollX = root.style.overscrollBehaviorX;
-    const prevBodyOverscrollX = body.style.overscrollBehaviorX;
-    if (canContainOverscroll) {
+    const prevOverscrollX = canContainOverscroll
+      ? {
+          root: root.style.overscrollBehaviorX,
+          body: body.style.overscrollBehaviorX,
+        }
+      : null;
+    if (prevOverscrollX) {
       root.style.overscrollBehaviorX = 'contain';
       body.style.overscrollBehaviorX = 'contain';
     }
@@ -365,8 +368,10 @@ export const useChapterSwipe = (
     });
     return () => {
       viewport.style.touchAction = prevTouchAction;
-      root.style.overscrollBehaviorX = prevRootOverscrollX;
-      body.style.overscrollBehaviorX = prevBodyOverscrollX;
+      if (prevOverscrollX) {
+        root.style.overscrollBehaviorX = prevOverscrollX.root;
+        body.style.overscrollBehaviorX = prevOverscrollX.body;
+      }
       // gesture.timer is left running on purpose: it only
       // mutates the ref, and clearing it here could strand
       // `armed` at false if the stream went quiet just before
