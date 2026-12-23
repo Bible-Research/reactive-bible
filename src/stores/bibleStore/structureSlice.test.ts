@@ -1,11 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createStructureSlice } from './structureSlice';
+import {
+  createStructureSlice,
+  resetStructureInflightForTests,
+} from './structureSlice';
 import { initialState, type BibleState } from '../../store';
 import {
   resetActiveStructure,
+  setActiveStructure,
   localizedName,
   isBookCovered,
 } from '../../utils/bookNameRegistry';
+import {
+  isChapterCoveredForFileset,
+  resetStructureCoverage,
+} from '../../utils/structureCoverage';
 import {
   resetStorageCacheForTests,
   cacheStructure,
@@ -90,6 +98,8 @@ const makeStore = (overrides: Partial<BibleState> = {}) => {
 beforeEach(() => {
   vi.clearAllMocks();
   resetActiveStructure();
+  resetStructureCoverage();
+  resetStructureInflightForTests();
   resetStorageCacheForTests();
   clearStructureCache();
 });
@@ -407,24 +417,33 @@ describe('loadStructure SWR resolution', () => {
       await p;
     });
 
-  it('resolves the product-id abbr prefix before the ' +
-    'translations list lands', async () => {
-      // No owner resolvable yet — the abbr still comes off
-      // the '{abbr}:{kind}:{n}' prefix so the request is
-      // never fired with a ':'-bearing product id.
+  it('waits out the translations list for a ' +
+    'product-id selection', async () => {
+      // No owner resolvable yet — the ':'-shaped stored id
+      // can never route and its prefix abbr is display
+      // keying only, so nothing goes on the wire until the
+      // translations-land re-kick resolves the owner.
       const { state, slice } = makeStore({
         activeTextFilesetId: 'LAVNLI:text:1',
         translations: [],
       });
       vi.mocked(fetchBibleStructure).mockResolvedValue(LV);
+      const warn = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
 
-      const p = slice.loadStructure();
+      await slice.loadStructure();
       expect(state.activeStructureKey).toBe('LAVNLI');
+      expect(fetchBibleStructure).not.toHaveBeenCalled();
+
+      state.translations.push(...LV_TRANSLATIONS);
+      const p = slice.loadStructure();
       await vi.waitFor(() => {
         expect(fetchBibleStructure)
           .toHaveBeenCalledWith('LAVNLI');
       });
       await p;
+      warn.mockRestore();
     });
 
   it('dedupes concurrent fetches per abbr', async () => {
@@ -500,4 +519,424 @@ describe('loadStructure SWR resolution', () => {
       expect(warn).toHaveBeenCalled();
       warn.mockRestore();
     });
+});
+
+describe('loadStructure fetch id resolution', () => {
+  // The api.esv.org listing: its abbr ('ESV') is not a
+  // registered fileset id — only the member ENGESV_API
+  // routes on the backend (GLU8/NIV resolve their abbrs via
+  // registry aliases, ESV did not — the prod 404 this
+  // guards against).
+  const ESV_TRANSLATIONS = [
+    {
+      abbr: 'ESV',
+      name: 'English Standard Version',
+      language: 'English',
+      language_iso: 'eng',
+      filesets: [
+        {
+          id: 'ENGESV_API',
+          type: 'text_plain' as const,
+          size: 'C',
+          codec: null,
+          bitrate: null,
+        },
+      ],
+    },
+  ];
+
+  it.each(['ESV:text:1', 'ENGESV_API'])(
+    'fetches the member fileset id, not the bare ' +
+      "listing abbr, for stored id '%s'",
+    async (storedId) => {
+      const { state, slice } = makeStore({
+        activeTextFilesetId: storedId,
+        translations: ESV_TRANSLATIONS,
+      });
+      vi.mocked(fetchBibleStructure).mockResolvedValue(EN);
+
+      const p = slice.loadStructure();
+      expect(state.activeStructureKey).toBe('ESV');
+      await vi.waitFor(() => {
+        expect(fetchBibleStructure)
+          .toHaveBeenCalledWith('ENGESV_API');
+      });
+      await p;
+      // Local keying stays the listing abbr.
+      expect(state.structureByBible['ESV']).toEqual(EN);
+    },
+  );
+
+  it('resolves a legacy two-part {abbr}:{n} selection ' +
+    'to the owner member', async () => {
+      // 'ESV:1' predates the '{abbr}:{kind}:{n}' product
+      // grammar — sending it is a guaranteed 400 and the
+      // abbr half alone 404s; the owner lookup by prefix
+      // recovers the routable member id.
+      const { state, slice } = makeStore({
+        activeTextFilesetId: 'ESV:1',
+        translations: ESV_TRANSLATIONS,
+      });
+      vi.mocked(fetchBibleStructure).mockResolvedValue(EN);
+
+      const p = slice.loadStructure();
+      expect(state.activeStructureKey).toBe('ESV');
+      await vi.waitFor(() => {
+        expect(fetchBibleStructure)
+          .toHaveBeenCalledWith('ENGESV_API');
+      });
+      await p;
+    },
+  );
+
+  it('sends a member fileset id for a testament-split ' +
+    'text product', async () => {
+      const { slice } = makeStore({
+        activeTextFilesetId: 'ENGESV:text:1',
+        translations: [
+          {
+            abbr: 'ENGESV',
+            name: 'English Standard Version',
+            language: 'English',
+            language_iso: 'eng',
+            filesets: [
+              {
+                id: 'ENGESVO_ET',
+                type: 'text_plain' as const,
+                size: 'OT',
+                codec: null,
+                bitrate: null,
+              },
+              {
+                id: 'ENGESVN_ET',
+                type: 'text_plain' as const,
+                size: 'NT',
+                codec: null,
+                bitrate: null,
+              },
+            ],
+          },
+        ],
+      });
+      vi.mocked(fetchBibleStructure).mockResolvedValue(EN);
+
+      const p = slice.loadStructure();
+      await vi.waitFor(() => {
+        expect(fetchBibleStructure).toHaveBeenCalledWith(
+          expect.stringMatching(/^ENGESV[ON]_ET$/),
+        );
+      });
+      await p;
+    },
+  );
+
+  it('never puts a colon-bearing owner abbr on the wire',
+    async () => {
+      // A stale/corrupted translations entry can carry an
+      // abbr that is itself a product id ('ESV:1' was seen
+      // hitting the endpoint in prod) — its member fileset
+      // id still routes, the ':'-bearing abbr must not.
+      const { state, slice } = makeStore({
+        activeTextFilesetId: 'ENGESV_API',
+        translations: [
+          {
+            ...ESV_TRANSLATIONS[0],
+            abbr: 'ESV:1',
+          },
+        ],
+      });
+      vi.mocked(fetchBibleStructure).mockResolvedValue(EN);
+
+      const p = slice.loadStructure();
+      await vi.waitFor(() => {
+        expect(fetchBibleStructure)
+          .toHaveBeenCalledWith('ENGESV_API');
+      });
+      await p;
+      expect(state.structureByBible['ESV:1']).toEqual(EN);
+    },
+  );
+
+  it('skips the fetch when nothing resolves to a ' +
+    'routable id', async () => {
+      // The ':'-bearing abbr of an audio-only translation
+      // leaves no member to route on — the stored id must
+      // not reach the wire at all; the previous/staged
+      // structure keeps rendering.
+      const { slice } = makeStore({
+        activeTextFilesetId: 'ESVAUD1DA',
+        translations: [
+          {
+            abbr: 'ESV:1',
+            name: 'English Standard Version',
+            language: 'English',
+            language_iso: 'eng',
+            filesets: [
+              {
+                id: 'ESVAUD1DA',
+                type: 'audio' as const,
+                size: 'C',
+                codec: null,
+                bitrate: null,
+              },
+            ],
+          },
+        ],
+      });
+      const warn = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+
+      await slice.loadStructure();
+
+      expect(fetchBibleStructure).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalled();
+      warn.mockRestore();
+    },
+  );
+
+  it('skips a colon-bearing selection until the ' +
+    'translations list loads', async () => {
+      // No owner yet — the ':'-shaped stored id is a
+      // guaranteed wire failure and the bare prefix abbr
+      // ('ESV') is not routable either, so nothing may be
+      // sent. The translations-land re-kick then resolves
+      // the member id normally.
+      const { state, slice } = makeStore({
+        activeTextFilesetId: 'ESV:text:1',
+        translations: [],
+      });
+      vi.mocked(fetchBibleStructure).mockResolvedValue(EN);
+      const warn = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+
+      await slice.loadStructure();
+      expect(fetchBibleStructure).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalled();
+
+      state.translations.push(...ESV_TRANSLATIONS);
+      const p = slice.loadStructure();
+      await vi.waitFor(() => {
+        expect(fetchBibleStructure)
+          .toHaveBeenCalledWith('ENGESV_API');
+      });
+      await p;
+      warn.mockRestore();
+    },
+  );
+});
+
+// The reported Latvian audio translation: LAVLVR's filesets
+// cover Psalms + NT (LATLVRN1DA is NT-only; LATLVRP1DA is a
+// partial OT recording lacking Job).
+const LAVLVR_TRANSLATIONS = [
+  {
+    abbr: 'LAVLVR',
+    name: 'Latvian Audio',
+    language: 'Latvian',
+    language_iso: 'lvs',
+    filesets: [
+      {
+        id: 'LATLVRP1DA',
+        type: 'audio' as const,
+        size: 'OTP', codec: null, bitrate: null,
+      },
+      {
+        id: 'LATLVRP1DA-opus16',
+        type: 'audio' as const,
+        size: 'OTP', codec: null, bitrate: null,
+      },
+      {
+        id: 'LATLVRN1DA',
+        type: 'audio' as const,
+        size: 'NT', codec: null, bitrate: null,
+      },
+      {
+        id: 'LATLVRN1DA-opus16',
+        type: 'audio' as const,
+        size: 'NT', codec: null, bitrate: null,
+      },
+    ],
+  },
+];
+
+const LAVLVR_STRUCTURE: BibleStructure = {
+  books: [
+    {
+      book_id: 'PSA', name: 'Psalms', name_short: 'Psa',
+      testament: 'OT', chapters: [1, 2, 150],
+    },
+    {
+      book_id: 'JHN', name: 'John', name_short: 'John',
+      testament: 'NT', chapters: [1, 3],
+    },
+  ],
+};
+
+describe('ensureStructure (audio coverage warm-up)', () => {
+  it('fills structureByBible + the coverage oracle for an ' +
+    'audio selection without touching the display layer',
+    async () => {
+      // The slice's own initial `structureByBible`/`activeStructureKey`
+      // overwrite same-named makeStore overrides, so the "read version
+      // already live" fixture is assigned directly — same pattern the
+      // loadStructure tests use for a previous structure.
+      const { state, slice } = makeStore({
+        activeTextFilesetId: 'LAVNLI',
+        translations: [
+          ...LV_TRANSLATIONS,
+          ...LAVLVR_TRANSLATIONS,
+        ],
+      });
+      state.activeStructureKey = 'LAVNLI';
+      state.structureByBible = { LAVNLI: LV };
+      setActiveStructure(LV);
+      vi.mocked(fetchBibleStructure)
+        .mockResolvedValue(LAVLVR_STRUCTURE);
+
+      await slice.ensureStructure('LATLVRP1DA-opus16');
+
+      // The owner's bible coverage lands keyed by abbr and
+      // feeds the audio-path oracle — Job is KNOWN absent.
+      expect(state.structureByBible['LAVLVR'])
+        .toEqual(LAVLVR_STRUCTURE);
+      expect(
+        isChapterCoveredForFileset(
+          'LATLVRP1DA-opus16', 'JOB', 14,
+          state.translations,
+        )
+      ).toBe(false);
+      // Display layer untouched: the read version stays the
+      // active structure — no name/coverage steal.
+      expect(state.activeStructureKey).toBe('LAVNLI');
+      expect(localizedName('GEN')).toBe('1. Mozus grāmata');
+    },
+  );
+
+  it('sends the selection\u2019s own base member id on the wire',
+    async () => {
+      const { slice } = makeStore({
+        translations: LAVLVR_TRANSLATIONS,
+      });
+      vi.mocked(fetchBibleStructure)
+        .mockResolvedValue(LAVLVR_STRUCTURE);
+
+      await slice.ensureStructure('LATLVRP1DA-opus16');
+
+      expect(fetchBibleStructure)
+        .toHaveBeenCalledWith('LATLVRP1DA');
+    },
+  );
+
+  it('routes a grouped product id through an owner member',
+    async () => {
+      const { slice } = makeStore({
+        translations: LAVLVR_TRANSLATIONS,
+      });
+      vi.mocked(fetchBibleStructure)
+        .mockResolvedValue(LAVLVR_STRUCTURE);
+
+      await slice.ensureStructure('LAVLVR:audio:1');
+
+      expect(fetchBibleStructure).toHaveBeenCalledWith(
+        expect.stringMatching(/^LATLVR[PN]1DA$/),
+      );
+    },
+  );
+
+  it('serves the localStorage tier without a fetch', async () => {
+    cacheStructure('LAVLVR', LAVLVR_STRUCTURE);
+    const { state, slice } = makeStore({
+      translations: LAVLVR_TRANSLATIONS,
+    });
+
+    await slice.ensureStructure('LATLVRN1DA');
+
+    expect(fetchBibleStructure).not.toHaveBeenCalled();
+    expect(state.structureByBible['LAVLVR'])
+      .toEqual(LAVLVR_STRUCTURE);
+    expect(
+      isChapterCoveredForFileset(
+        'LATLVRN1DA', 'JOB', 14, state.translations,
+      )
+    ).toBe(false);
+  });
+
+  it('dedupes concurrent kicks for the same bible', async () => {
+    const { slice } = makeStore({
+      translations: LAVLVR_TRANSLATIONS,
+    });
+    let resolveFetch!: (s: BibleStructure) => void;
+    vi.mocked(fetchBibleStructure).mockImplementation(
+      () => new Promise((r) => { resolveFetch = r; }),
+    );
+
+    const p1 = slice.ensureStructure('LATLVRP1DA-opus16');
+    const p2 = slice.ensureStructure('LAVLVR:audio:1');
+    // The fetch layer invokes fetchBibleStructure on a
+    // microtask — wait for the call before resolving.
+    await vi.waitFor(() => {
+      expect(fetchBibleStructure).toHaveBeenCalled();
+    });
+    resolveFetch(LAVLVR_STRUCTURE);
+    await Promise.all([p1, p2]);
+
+    expect(fetchBibleStructure).toHaveBeenCalledTimes(1);
+  });
+
+  it('never stages a bundled catalog for the audio owner',
+    async () => {
+      // LAVLVR is Latvian — a bundled lv catalog would mark
+      // every book covered and poison the oracle while the
+      // real structure is still in flight. Hold the fetch
+      // pending so the pre-landing state is observable.
+      const { slice } = makeStore({
+        translations: LAVLVR_TRANSLATIONS,
+      });
+      vi.mocked(fetchBibleStructure).mockImplementation(
+        () => new Promise(() => undefined),
+      );
+
+      void slice.ensureStructure('LATLVRP1DA');
+
+      // Coverage still unknown (covered-when-unknown), not
+      // bundled-full-canon: the partial audio bible must not
+      // be marked covered before its own structure lands.
+      expect(
+        isChapterCoveredForFileset(
+          'LATLVRP1DA', 'JOB', 14, LAVLVR_TRANSLATIONS,
+        )
+      ).toBe(true);
+      await vi.waitFor(() => {
+        expect(fetchBibleStructure).toHaveBeenCalled();
+      });
+    },
+  );
+
+  it('skips bundled KJV audio entirely', async () => {
+    const { slice } = makeStore({ translations: [] });
+
+    await slice.ensureStructure('ENGKJV');
+    await slice.ensureStructure('ENGKJV:audio:1');
+
+    expect(fetchBibleStructure).not.toHaveBeenCalled();
+  });
+
+  it('resolves once translations land for a product id',
+    async () => {
+      const { state, slice } = makeStore({ translations: [] });
+      vi.mocked(fetchBibleStructure)
+        .mockResolvedValue(LAVLVR_STRUCTURE);
+
+      await slice.ensureStructure('LAVLVR:audio:1');
+      expect(fetchBibleStructure).not.toHaveBeenCalled();
+
+      state.translations.push(...LAVLVR_TRANSLATIONS);
+      await slice.ensureStructure('LAVLVR:audio:1');
+      expect(fetchBibleStructure).toHaveBeenCalledWith(
+        expect.stringMatching(/^LATLVR[PN]1DA$/),
+      );
+    },
+  );
 });
