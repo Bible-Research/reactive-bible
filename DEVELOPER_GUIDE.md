@@ -4761,7 +4761,15 @@ surface as the transport layer:
 - Sampling (free-tier sizing): `tracesSampleRate` 0.1,
   `replaysSessionSampleRate` 0 + `replaysOnErrorSampleRate` 1.0
   (replays only for errored sessions, `maskAllText` +
-  `blockAllMedia` on — verse text/notes are user content).
+  `blockAllMedia` on — verse text/notes are user content). The
+  replay integration is NOT in `Sentry.init`'s `integrations`:
+  `main.tsx` calls `Sentry.lazyLoadIntegration('replayIntegration')`
+  on an idle callback, which fetches a version-matched bundle from
+  `browser.sentry-cdn.com` and registers it via
+  `Sentry.addIntegration` — keeping rrweb out of the entry chunk
+  and its recorder off the startup path. Errors before the idle
+  load lands have no replay attached; a failed CDN load (offline,
+  ad-blocker) leaves error reporting working without replay.
   `environment` comes from Vercel's `VERCEL_ENV`
   ('production' | 'preview' | 'development'), baked into
   `import.meta.env.VITE_APP_ENV` by `define` in
