@@ -1,4 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+  afterEach,
+} from 'vitest';
 import { act, screen } from '@testing-library/react';
 import { useRef } from 'react';
 import { useLocation } from 'react-router-dom';
@@ -106,6 +113,11 @@ const currentPath = () =>
 describe('useChapterSwipe', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('navigates to the next chapter on a left swipe', () => {
@@ -485,6 +497,79 @@ describe('useChapterSwipe', () => {
     const el = screen.getByTestId('swipe-viewport');
     expect(el.style.touchAction).toBe('');
   });
+
+  it('attaches a passive wheel listener and sets ' +
+    'overscroll-behavior-x: contain when supported', () => {
+    const addSpy = vi.spyOn(
+      HTMLElement.prototype, 'addEventListener'
+    );
+    const { unmount } = renderWithProviders(<SwipeHarness />);
+    const el = screen.getByTestId('swipe-viewport');
+    // React's delegated root wheel listener passes a boolean
+    // options arg — the hook's is the object form.
+    const wheelCall = addSpy.mock.calls.find(
+      ([type, , options]) =>
+        type === 'wheel' && typeof options === 'object'
+    );
+    addSpy.mockRestore();
+    // Passive: overscroll-behavior-x handles the history
+    // swipe, so the listener never needs to cancel and can
+    // stay off the compositor's critical path.
+    expect(wheelCall?.[2]).toEqual({ passive: true });
+    expect(el.style.overscrollBehaviorX).toBe('contain');
+    const event = new Event('wheel', {
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.assign(event, {
+      deltaX: 40,
+      deltaY: 0,
+      ctrlKey: false,
+    });
+    act(() => {
+      el.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    unmount();
+    expect(el.style.overscrollBehaviorX).toBe('');
+  });
+
+  it('falls back to a non-passive listener + ' +
+    'preventDefault where overscroll-behavior is missing',
+    () => {
+      // happy-dom's window.CSS is a getter handing out a
+      // fresh instance per access — stub the global rather
+      // than spy on an instance the hook never sees.
+      vi.stubGlobal('CSS', { supports: () => false });
+      const addSpy = vi.spyOn(
+        HTMLElement.prototype, 'addEventListener'
+      );
+      renderWithProviders(<SwipeHarness />);
+      const el = screen.getByTestId('swipe-viewport');
+      const wheelCall = addSpy.mock.calls.find(
+        ([type, , options]) =>
+          type === 'wheel' && typeof options === 'object'
+      );
+      addSpy.mockRestore();
+      // Safari <16: no overscroll-behavior-x, so the
+      // horizontal overscroll is cancelled by hand — which
+      // requires a cancelable (non-passive) listener.
+      expect(wheelCall?.[2]).toEqual({ passive: false });
+      expect(el.style.overscrollBehaviorX).toBe('');
+      const event = new Event('wheel', {
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.assign(event, {
+        deltaX: 40,
+        deltaY: 0,
+        ctrlKey: false,
+      });
+      act(() => {
+        el.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(true);
+    });
 
   it('navigates to the previous chapter on a leftward ' +
     'wheel scroll', () => {

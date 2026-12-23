@@ -49,7 +49,13 @@ const SWIPE_WHEEL_QUIET_MS = 300;
  * every render branch — without it the browser claims
  * horizontal drags on non-Verse surfaces (loader, error,
  * outline) as scrolls and the swipe dies at pointercancel.
- * Presses landing on the ScrollArea's Radix scrollbar
+ * `overscroll-behavior-x: contain` on the same viewport
+ * stops a horizontal wheel overscroll from becoming
+ * Chrome's history back/forward navigation while keeping
+ * the wheel listener passive; Safari <16 lacks the
+ * property, so a non-passive listener + preventDefault()
+ * stands in there instead. Presses landing on the
+ * ScrollArea's Radix scrollbar
  * (data-orientation) are ignored so a thumb drag never has
  * its pointer capture stolen.
  */
@@ -94,6 +100,24 @@ export const useChapterSwipe = (
     // pan-y keeps vertical scrolling native.
     const prevTouchAction = viewport.style.touchAction;
     viewport.style.touchAction = 'pan-y';
+
+    // The passage never scrolls horizontally, so a
+    // horizontal wheel stream would overscroll into Chrome's
+    // history back/forward navigation.
+    // `overscroll-behavior-x: contain` suppresses it
+    // declaratively — applied here like touchAction so it
+    // covers every render branch — which lets the wheel
+    // listener below stay passive and keep scrolling on the
+    // compositor thread. Safari <16 doesn't support the
+    // property; there the listener stays non-passive and
+    // cancels each horizontal event itself (see onWheel).
+    const canContainOverscroll = CSS.supports(
+      'overscroll-behavior-x', 'contain'
+    );
+    const prevOverscrollX = viewport.style.overscrollBehaviorX;
+    if (canContainOverscroll) {
+      viewport.style.overscrollBehaviorX = 'contain';
+    }
 
     let start: {
       pointerId: number;
@@ -248,9 +272,14 @@ export const useChapterSwipe = (
       ) {
         return;
       }
-      // The passage never scrolls horizontally; without this,
-      // Chrome turns the overscroll into history back/forward.
-      event.preventDefault();
+      // Safari <16 fallback: with no
+      // overscroll-behavior-x the overscroll is cancelled
+      // here instead. Never cancel from a passive listener
+      // — where the property is supported the CSS does the
+      // suppression and this listener stays passive.
+      if (!canContainOverscroll) {
+        event.preventDefault();
+      }
       clearTimeout(gesture.timer);
       gesture.timer = setTimeout(() => {
         // Stream went quiet — gesture over; re-arm for the
@@ -310,11 +339,17 @@ export const useChapterSwipe = (
     viewport.addEventListener(
       'lostpointercapture', onPointerEnd
     );
+    // A non-passive wheel listener on a scroll viewport
+    // forces every wheel tick through the main thread,
+    // disabling async compositor scrolling for the verse
+    // list — stay passive unless the overscroll fallback
+    // above requires cancelable events.
     viewport.addEventListener('wheel', onWheel, {
-      passive: false,
+      passive: canContainOverscroll,
     });
     return () => {
       viewport.style.touchAction = prevTouchAction;
+      viewport.style.overscrollBehaviorX = prevOverscrollX;
       // gesture.timer is left running on purpose: it only
       // mutates the ref, and clearing it here could strand
       // `armed` at false if the stream went quiet just before
