@@ -3014,7 +3014,11 @@ scroll-down and returns on scroll-up (a capture-phase
 `scroll` listener in `NoteForm` — scroll events don't bubble,
 so capture is required to see the ProseMirror's internal
 scroller; elements marked `data-note-form-static` and an open
-tag dropdown are ignored), and the action bar becomes a
+tag dropdown are ignored; scrolls within ~500ms of typing or
+~400ms of a row toggle are also ignored — they are caret /
+layout side effects, and reacting to them made the toolbar
+jump up and down in a loop when pressing Enter at the bottom
+of the editor), and the action bar becomes a
 single icon row (submit ✓, attach-image with count badge,
 autosave toggle, public/lock toggle) whose icons carry
 touch-enabled tooltips (`events.touch`) so a tap or hold
