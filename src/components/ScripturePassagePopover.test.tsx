@@ -98,11 +98,17 @@ describe('ScripturePassagePopover', () => {
     );
     expect(panel.parentElement).toBe(document.body);
     expect(panel.style.position).toBe('fixed');
+    // Position lands one rAF after mount (the panel starts
+    // visibility:hidden with no top/left/width), so the style
+    // assertions must wait for the layout pass — a plain expect
+    // races it and reads ''.
     // top = rect.bottom + 4; left clamped to the anchor.
-    expect(panel.style.top).toBe('124px');
-    expect(panel.style.left).toBe('40px');
-    expect(panel.style.width).toBe('400px');
-    expect(panel.style.zIndex).toBe('10000');
+    await waitFor(() => {
+      expect(panel.style.top).toBe('124px');
+      expect(panel.style.left).toBe('40px');
+      expect(panel.style.width).toBe('400px');
+      expect(panel.style.zIndex).toBe('10000');
+    });
     // ScripturePassage renders inside, unchanged.
     expect(
       await screen.findByTestId('passage-container')
@@ -121,7 +127,7 @@ describe('ScripturePassagePopover', () => {
       'scripture-passage-popover'
     );
     // rect.top - height(0) - 4
-    expect(panel.style.top).toBe('776px');
+    await waitFor(() => expect(panel.style.top).toBe('776px'));
   });
 
   it('goes full viewport width at the mobile breakpoint', async () => {
@@ -136,8 +142,10 @@ describe('ScripturePassagePopover', () => {
       const panel = await screen.findByTestId(
         'scripture-passage-popover'
       );
-      expect(panel.style.width).toBe('500px');
-      expect(panel.style.left).toBe('0px');
+      await waitFor(() => {
+        expect(panel.style.width).toBe('500px');
+        expect(panel.style.left).toBe('0px');
+      });
     } finally {
       Object.defineProperty(window, 'innerWidth', {
         value: original,
@@ -156,7 +164,7 @@ describe('ScripturePassagePopover', () => {
     const panel = await screen.findByTestId(
       'scripture-passage-popover'
     );
-    expect(panel.style.top).toBe('124px');
+    await waitFor(() => expect(panel.style.top).toBe('124px'));
 
     rect = rectAt({ top: 200, bottom: 220, y: 200 });
     fireEvent.scroll(window);
