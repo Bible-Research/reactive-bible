@@ -143,6 +143,11 @@ interface NoteFormProps {
 
 const AUTOSAVE_INTERVAL_MS = 5000;
 const SAVED_FLASH_MS = 500;
+// Scroll events right after the tag row toggles (its 180ms
+// collapse transition) or after typing are layout/caret
+// side effects, not user scrolling — see the scroll effect.
+const TAG_ROW_SETTLE_MS = 400;
+const TYPING_SETTLE_MS = 500;
 // Mirrors the backend's IMAGE_MAX_PER_NOTE (comments cap
 // lower, at 5).
 const MAX_NOTE_IMAGES = 10;
@@ -512,11 +517,27 @@ const NoteForm = ({
   // the Google Docs mobile pattern. Scroll events don't
   // bubble, so a capture-phase listener catches the editor's
   // internal ProseMirror scroller and the modal's own.
+  //
+  // Only scrolls the USER drives may toggle the row. Toggling
+  // resizes the editor, which itself fires scroll events (the
+  // browser clamps scrollTop / scrolls the caret back into
+  // view); reacting to those flips the row straight back and
+  // loops — the toolbar below it then jumps up and down by the
+  // row's height. Scrolls caused by typing (Enter at the
+  // bottom of the editor scrolls the caret into view) and by
+  // the row's own collapse transition are therefore ignored.
+  const quietUntilRef = useRef(0);
+  useEffect(() => {
+    quietUntilRef.current = Date.now() + TAG_ROW_SETTLE_MS;
+  }, [tagRowHidden]);
   useEffect(() => {
     if (!fillHeight) return undefined;
+    const form = formRef.current;
     const lastTops = new WeakMap<Element, number>();
+    const onTyping = () => {
+      quietUntilRef.current = Date.now() + TYPING_SETTLE_MS;
+    };
     const onScroll = (event: Event) => {
-      const form = formRef.current;
       const el = event.target;
       if (!(el instanceof HTMLElement) || !form) return;
       // Ignore scrolls outside this form (other modals) and
@@ -528,12 +549,20 @@ const NoteForm = ({
       const top = el.scrollTop;
       const last = lastTops.get(el) ?? top;
       lastTops.set(el, top);
+      if (Date.now() < quietUntilRef.current) return;
       if (Math.abs(top - last) < 4) return; // jitter
       setTagRowHidden(top > 8 && top > last);
     };
+    form?.addEventListener("beforeinput", onTyping, true);
+    form?.addEventListener("input", onTyping, true);
+    form?.addEventListener("keydown", onTyping, true);
     document.addEventListener("scroll", onScroll, true);
-    return () =>
+    return () => {
+      form?.removeEventListener("beforeinput", onTyping, true);
+      form?.removeEventListener("input", onTyping, true);
+      form?.removeEventListener("keydown", onTyping, true);
       document.removeEventListener("scroll", onScroll, true);
+    };
   }, [fillHeight]);
 
   const handleSubmit = async (
@@ -642,6 +671,7 @@ const NoteForm = ({
       }
     >
       <Box
+        data-tag-row-hidden={fillHeight ? tagRowHidden : undefined}
         sx={
           fillHeight
             ? {
