@@ -31,6 +31,9 @@ import {
   splitCodec,
   type CodecKey,
 } from "../utils/filesetGroups";
+import {
+  isChapterCoveredForFileset,
+} from "../utils/structureCoverage";
 import { orderedAudioCandidates } from "../utils/audioCandidates";
 import {
   isCrossTranslationPlayback,
@@ -40,6 +43,7 @@ import {
   disposeHowl,
   osPausedNode,
   playAlreadyRequested,
+  prefetchAudioBlob,
 } from "../utils/audioUtils";
 import { createChapterHowl } from "../utils/chapterHowl";
 import { captureHandledWarning } from "../utils/errorReporter";
@@ -409,6 +413,18 @@ export const useChapterAudio = (
       state.activeAudioFilesetId,
     );
     if (!filesetId) return;
+    // A chapter the AUDIO fileset's own structure doesn't cover
+    // can only answer book_not_in_fileset — skip the guaranteed
+    // 404 (+ the blob prefetch behind it). The oracle consults
+    // the owner's bible, not the read version's — "text covers,
+    // audio doesn't" (LATLVR on OT books) is exactly the miss
+    // this catches; an unloaded owner structure counts as
+    // covered so playback keeps working while it warms.
+    if (
+      !isChapterCoveredForFileset(
+        filesetId, next.bookId, next.chapter, state.translations,
+      )
+    ) return;
     const key = chapterKey(filesetId, next.bookId, next.chapter);
     if (preloadedRef.current?.key === key) return;
     const token = ++preloadTokenRef.current;
@@ -420,25 +436,19 @@ export const useChapterAudio = (
           filesetId,
         );
         if (!url || token !== preloadTokenRef.current) return;
-        // Grab the actual mp3 bytes so the chapter transition needs
-        // no network at all. Hosts without CORS fall back to the
-        // media element streaming the URL directly.
-        let src = url;
-        let blobUrl: string | null = null;
-        try {
-          const resp = await fetch(url);
-          if (resp.ok) {
-            blobUrl = URL.createObjectURL(await resp.blob());
-            src = blobUrl;
-          }
-        } catch {
-          // CORS or network failure — stream the URL directly.
-        }
+        // Grab the actual mp3 bytes so the chapter transition
+        // needs no network at all. Hosts without CORS — known or
+        // learned per origin by prefetchAudioBlob — skip fetch()
+        // entirely (a blocked attempt logs a console error no
+        // catch can silence) and the Howl streams the URL through
+        // its html5 <audio> element instead.
+        const blobUrl = await prefetchAudioBlob(url);
         if (token !== preloadTokenRef.current) {
           if (blobUrl) URL.revokeObjectURL(blobUrl);
           return;
         }
         discardPreloaded();
+        const src = blobUrl ?? url;
         // A blob: URL carries no file extension, so Howler's
         // codec sniffing fails and the Howl stays 'unloaded'
         // forever. Pass the source URL's extension explicitly.
@@ -449,10 +459,18 @@ export const useChapterAudio = (
         const format = /^[a-z0-9]{1,5}$/.test(ext)
           ? [ext]
           : undefined;
-        const howl = createChapterHowl(src, {
-          format,
-          preload: true,
-        });
+        let howl: Howl;
+        try {
+          howl = createChapterHowl(src, {
+            format,
+            preload: true,
+          });
+        } catch (err) {
+          // A Howl-constructor throw must not strand the
+          // fetched blob — nothing else holds the URL.
+          if (blobUrl) URL.revokeObjectURL(blobUrl);
+          throw err;
+        }
         preloadedRef.current = { key, howl, blobUrl };
       } catch {
         // Prefetch is best-effort; playback falls back to on-demand.
@@ -801,10 +819,26 @@ export const useChapterAudio = (
         };
         fallbackRef.current = pending;
       }
-      const nextId = pending.ids[pending.nextIndex];
+      const { activeBookId, activeChapter } = state;
+      let nextId = pending.ids[pending.nextIndex];
+      // Skip candidates whose owning bible is KNOWN not to
+      // cover this chapter — a doomed request per candidate
+      // (LATLVR's 4-id chain) collapses to none. Unknown
+      // coverage stays tried.
+      while (
+        nextId &&
+        !isChapterCoveredForFileset(
+          nextId,
+          activeBookId,
+          activeChapter,
+          state.translations,
+        )
+      ) {
+        pending.nextIndex += 1;
+        nextId = pending.ids[pending.nextIndex];
+      }
       if (!nextId) return false;
       pending.nextIndex += 1;
-      const { activeBookId, activeChapter } = state;
       void (async () => {
         try {
           const url = await resolveAudioUrl(
@@ -1198,6 +1232,7 @@ export const useChapterAudio = (
           activeBookId,
           activeChapter,
           activeAudioFilesetId,
+          translations,
         } = useBibleStore.getState();
 
         // A fetch still in flight from a previous run loses to this
@@ -1288,6 +1323,25 @@ export const useChapterAudio = (
             while (nextIndex < candidates.length) {
               const candidate = candidates[nextIndex];
               nextIndex += 1;
+              // A candidate whose owning bible is KNOWN not to
+              // cover this chapter can only answer
+              // book_not_in_fileset — skip the doomed request
+              // (LATLVR's Psalms+NT coverage burned the whole
+              // 4-id chain on an OT book). Covered-when-unknown
+              // keeps unresolvable owners tried; when every
+              // candidate is skipped the loop still ends on
+              // audioUrl === null -> the same coverage-miss
+              // terminal path as before.
+              if (
+                !isChapterCoveredForFileset(
+                  candidate,
+                  activeBookId,
+                  activeChapter,
+                  translations,
+                )
+              ) {
+                continue;
+              }
               try {
                 audioUrl = await Sentry.startSpan(
                   {
