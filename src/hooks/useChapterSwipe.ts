@@ -49,12 +49,15 @@ const SWIPE_WHEEL_QUIET_MS = 300;
  * every render branch — without it the browser claims
  * horizontal drags on non-Verse surfaces (loader, error,
  * outline) as scrolls and the swipe dies at pointercancel.
- * `overscroll-behavior-x: contain` on the same viewport
- * stops a horizontal wheel overscroll from becoming
- * Chrome's history back/forward navigation while keeping
- * the wheel listener passive; Safari <16 lacks the
- * property, so a non-passive listener + preventDefault()
- * stands in there instead. Presses landing on the
+ * `overscroll-behavior-x: contain` on the document's root
+ * element (plus body — Chrome <140 propagated it from
+ * there instead of the root) propagates to the viewport
+ * scroller, stopping a horizontal wheel overscroll from
+ * becoming Chrome's history back/forward navigation on
+ * every render branch while keeping the wheel listener
+ * passive; Safari <16 lacks the property, so a
+ * non-passive listener + preventDefault() stands in
+ * there instead. Presses landing on the
  * ScrollArea's Radix scrollbar
  * (data-orientation) are ignored so a thumb drag never has
  * its pointer capture stolen.
@@ -105,18 +108,31 @@ export const useChapterSwipe = (
     // horizontal wheel stream would overscroll into Chrome's
     // history back/forward navigation.
     // `overscroll-behavior-x: contain` suppresses it
-    // declaratively — applied here like touchAction so it
-    // covers every render branch — which lets the wheel
-    // listener below stay passive and keep scrolling on the
-    // compositor thread. Safari <16 doesn't support the
-    // property; there the listener stays non-passive and
-    // cancels each horizontal event itself (see onWheel).
+    // declaratively. The property isn't inherited and the
+    // swipe wrapper isn't a scroll container — the
+    // loader/error branches have no scroller at all — so it
+    // goes on the ROOT element, whose value propagates to
+    // the viewport scroller where every overscroll chain
+    // terminates; that covers every render branch whatever
+    // its DOM shape. Chrome <140 is the wrinkle: Blink
+    // propagated the value from body, not root, so body is
+    // set too — with identical values the propagation
+    // source no longer matters. Declarative suppression
+    // lets the wheel listener below stay passive and keep
+    // scrolling on the compositor thread. Safari <16
+    // doesn't support the property; there the listener
+    // stays non-passive and cancels each horizontal event
+    // itself (see onWheel).
     const canContainOverscroll = CSS.supports(
       'overscroll-behavior-x', 'contain'
     );
-    const prevOverscrollX = viewport.style.overscrollBehaviorX;
+    const root = document.documentElement;
+    const body = document.body;
+    const prevRootOverscrollX = root.style.overscrollBehaviorX;
+    const prevBodyOverscrollX = body.style.overscrollBehaviorX;
     if (canContainOverscroll) {
-      viewport.style.overscrollBehaviorX = 'contain';
+      root.style.overscrollBehaviorX = 'contain';
+      body.style.overscrollBehaviorX = 'contain';
     }
 
     let start: {
@@ -349,7 +365,8 @@ export const useChapterSwipe = (
     });
     return () => {
       viewport.style.touchAction = prevTouchAction;
-      viewport.style.overscrollBehaviorX = prevOverscrollX;
+      root.style.overscrollBehaviorX = prevRootOverscrollX;
+      body.style.overscrollBehaviorX = prevBodyOverscrollX;
       // gesture.timer is left running on purpose: it only
       // mutates the ref, and clearing it here could strand
       // `armed` at false if the stream went quiet just before

@@ -1678,12 +1678,14 @@ The app provides three-level navigation:
   select text are ignored. The wrapper sets
   `touch-action: pan-y` so touch swipes still land on the
   loader/error/outline branches, which the browser would
-  otherwise claim as scrolls (pointercancel), and
-  `overscroll-behavior-x: contain` so a horizontal wheel
-  overscroll can't trigger history back/forward — keeping
-  the wheel listener passive. Safari <16 lacks the
-  property, so it gets a non-passive listener +
-  preventDefault() fallback instead.
+  otherwise claim as scrolls (pointercancel). The document
+  root sets `overscroll-behavior-x: contain` (plus body —
+  Chrome <140 propagated it from there instead), which
+  propagates to the viewport scroller, so a horizontal
+  wheel overscroll can't trigger history back/forward on
+  any render branch — keeping the wheel listener passive.
+  Safari <16 lacks the property, so it gets a non-passive
+  listener + preventDefault() fallback instead.
 - Active state highlighting
 - Smooth scroll-to-view for selected verses
 - Responsive design (collapsible on mobile)

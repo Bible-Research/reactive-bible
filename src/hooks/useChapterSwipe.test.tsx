@@ -514,9 +514,17 @@ describe('useChapterSwipe', () => {
     addSpy.mockRestore();
     // Passive: overscroll-behavior-x handles the history
     // swipe, so the listener never needs to cancel and can
-    // stay off the compositor's critical path.
+    // stay off the compositor's critical path. The property
+    // lives on the root element (propagates to the viewport
+    // scroller) plus body for Chrome <140, which propagated
+    // it from there — the swipe wrapper isn't a scroller.
     expect(wheelCall?.[2]).toEqual({ passive: true });
-    expect(el.style.overscrollBehaviorX).toBe('contain');
+    expect(
+      document.documentElement.style.overscrollBehaviorX
+    ).toBe('contain');
+    expect(document.body.style.overscrollBehaviorX).toBe(
+      'contain'
+    );
     const event = new Event('wheel', {
       bubbles: true,
       cancelable: true,
@@ -531,7 +539,10 @@ describe('useChapterSwipe', () => {
     });
     expect(event.defaultPrevented).toBe(false);
     unmount();
-    expect(el.style.overscrollBehaviorX).toBe('');
+    expect(
+      document.documentElement.style.overscrollBehaviorX
+    ).toBe('');
+    expect(document.body.style.overscrollBehaviorX).toBe('');
   });
 
   it('falls back to a non-passive listener + ' +
@@ -555,7 +566,12 @@ describe('useChapterSwipe', () => {
       // horizontal overscroll is cancelled by hand — which
       // requires a cancelable (non-passive) listener.
       expect(wheelCall?.[2]).toEqual({ passive: false });
-      expect(el.style.overscrollBehaviorX).toBe('');
+      expect(
+        document.documentElement.style.overscrollBehaviorX
+      ).toBe('');
+      expect(document.body.style.overscrollBehaviorX).toBe(
+        ''
+      );
       const event = new Event('wheel', {
         bubbles: true,
         cancelable: true,
