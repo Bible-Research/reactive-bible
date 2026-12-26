@@ -190,8 +190,10 @@ const MainMenu = ({
           </Text>
         </Group>
 
-        {/* The published directory is public — everyone can
-            browse /explore. */}
+        {/* Explore is hidden until the feature is ready. The
+            /explore route stays registered; restore this entry
+            (and the Explore assertions in the MainMenu tests)
+            to bring it back.
         <Group position="apart" spacing="xs">
           <Text
             weight={500}
@@ -205,6 +207,7 @@ const MainMenu = ({
             {t('menu.explore')}
           </Text>
         </Group>
+        */}
 
         {/* /notes bounces anonymous visitors to /bible
             (NotesRoute), so the link is a dead end for

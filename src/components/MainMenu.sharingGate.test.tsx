@@ -70,7 +70,8 @@ describe('MainMenu sharing gate (Sentry web-15)', () => {
       .not.toBeInTheDocument();
     // Working navigation stays visible.
     expect(screen.getByText('View Notes')).toBeInTheDocument();
-    expect(screen.getByText('Explore')).toBeInTheDocument();
+    expect(screen.queryByText('Explore'))
+      .not.toBeInTheDocument();
   });
 
   it('shows sharing links where the feature is enabled', () => {
