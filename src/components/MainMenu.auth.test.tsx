@@ -52,10 +52,11 @@ describe('MainMenu auth gating (issue #68)', () => {
     // link is a dead end for them.
     expect(screen.queryByText('View Notes'))
       .not.toBeInTheDocument();
-    // Read-only navigation stays visible — including the
-    // public Explore directory.
+    // Read-only navigation stays visible. Explore is hidden
+    // until the feature is ready.
     expect(screen.getByText('Read Bible')).toBeInTheDocument();
-    expect(screen.getByText('Explore')).toBeInTheDocument();
+    expect(screen.queryByText('Explore'))
+      .not.toBeInTheDocument();
     // The sharing inbox and saved notes are account-owned —
     // hidden like the write affordances.
     expect(screen.queryByText('Shared with me'))
@@ -77,7 +78,8 @@ describe('MainMenu auth gating (issue #68)', () => {
     expect(screen.getByText('New Note')).toBeInTheDocument();
     expect(screen.getByText('Tag Management'))
       .toBeInTheDocument();
-    expect(screen.getByText('Explore')).toBeInTheDocument();
+    expect(screen.queryByText('Explore'))
+      .not.toBeInTheDocument();
     expect(screen.getByText('Shared with me'))
       .toBeInTheDocument();
     expect(screen.getByText('Bookmarks'))
