@@ -1678,7 +1678,12 @@ The app provides three-level navigation:
   select text are ignored. The wrapper sets
   `touch-action: pan-y` so touch swipes still land on the
   loader/error/outline branches, which the browser would
-  otherwise claim as scrolls (pointercancel).
+  otherwise claim as scrolls (pointercancel). The hook's
+  `lostpointercapture` listener only ends a gesture when the
+  event targets the viewport itself: touch pointers get
+  implicit capture on the touched verse, and the bubbled
+  event from that capture handing off to the viewport must
+  not drop the swipe.
 - Active state highlighting
 - Smooth scroll-to-view for selected verses
 - Responsive design (collapsible on mobile)

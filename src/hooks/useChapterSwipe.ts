@@ -51,7 +51,10 @@ const SWIPE_WHEEL_QUIET_MS = 300;
  * outline) as scrolls and the swipe dies at pointercancel.
  * Presses landing on the ScrollArea's Radix scrollbar
  * (data-orientation) are ignored so a thumb drag never has
- * its pointer capture stolen.
+ * its pointer capture stolen. `lostpointercapture` ends a
+ * gesture only when fired AT the viewport — the bubbled one
+ * from a descendant's implicit touch capture handing off to
+ * the viewport must not.
  */
 export const useChapterSwipe = (
   viewportRef: RefObject<HTMLElement>,
@@ -204,6 +207,18 @@ export const useChapterSwipe = (
       if (start?.pointerId === event.pointerId) start = null;
     };
 
+    // lostpointercapture bubbles. Touch pointers get implicit
+    // capture on the touched descendant (e.g. a Verse), so the
+    // viewport's own setPointerCapture on a swipe makes the
+    // browser fire it at that descendant first — and it
+    // bubbles here. Treating that handoff as the end of the
+    // gesture wiped `start` mid-swipe and dropped every touch
+    // swipe. Only the viewport itself losing capture ends it.
+    const onLostPointerCapture = (event: PointerEvent) => {
+      if (event.target !== viewport) return;
+      onPointerEnd(event);
+    };
+
     // A press released outside the browser window delivers
     // no pointerup/cancel — the window blur that firing
     // sequence produces is the only signal `start` went
@@ -308,7 +323,7 @@ export const useChapterSwipe = (
     window.addEventListener('pointercancel', onPointerEnd);
     window.addEventListener('blur', onWindowBlur);
     viewport.addEventListener(
-      'lostpointercapture', onPointerEnd
+      'lostpointercapture', onLostPointerCapture
     );
     viewport.addEventListener('wheel', onWheel, {
       passive: false,
@@ -327,7 +342,7 @@ export const useChapterSwipe = (
       );
       window.removeEventListener('blur', onWindowBlur);
       viewport.removeEventListener(
-        'lostpointercapture', onPointerEnd
+        'lostpointercapture', onLostPointerCapture
       );
       viewport.removeEventListener('wheel', onWheel);
     };
