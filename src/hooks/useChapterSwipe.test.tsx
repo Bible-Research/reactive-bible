@@ -213,6 +213,61 @@ describe('useChapterSwipe', () => {
     expect(currentPath()).toBe('/bible/JHN.2');
   });
 
+  it.each([
+    ['left', 300, 100, '/bible/JHN.2'],
+    ['right', 100, 300, '/bible/LUK.24'],
+  ])(
+    'keeps a touch %s swipe alive when implicit capture on ' +
+      'a child hands off to the viewport',
+    (_dir, fromX, toX, path) => {
+      renderWithProviders(<SwipeHarness />);
+      const el = screen.getByTestId('swipe-viewport');
+      const child = document.createElement('div');
+      el.appendChild(child);
+      // Chrome fires a bubbling lostpointercapture at the
+      // child that held the implicit touch capture the
+      // moment the viewport captures the pointer.
+      el.setPointerCapture = vi.fn((pointerId: number) => {
+        firePointer(child, 'lostpointercapture', { pointerId });
+      });
+      firePointer(child, 'pointerdown', {
+        clientX: fromX,
+        clientY: 100,
+      });
+      firePointer(child, 'pointermove', {
+        clientX: fromX + (toX - fromX) / 10,
+        clientY: 102,
+      });
+      expect(el.setPointerCapture).toHaveBeenCalledWith(1);
+      firePointer(child, 'pointerup', {
+        clientX: toX,
+        clientY: 110,
+      });
+      expect(currentPath()).toBe(path);
+    },
+  );
+
+  it('still clears the gesture when the viewport itself ' +
+    'loses capture', () => {
+    renderWithProviders(<SwipeHarness />);
+    const el = screen.getByTestId('swipe-viewport');
+    el.setPointerCapture = vi.fn();
+    firePointer(el, 'pointerdown', {
+      clientX: 300,
+      clientY: 100,
+    });
+    firePointer(el, 'pointermove', {
+      clientX: 289,
+      clientY: 102,
+    });
+    firePointer(el, 'lostpointercapture', { pointerId: 1 });
+    firePointer(el, 'pointerup', {
+      clientX: 100,
+      clientY: 110,
+    });
+    expect(currentPath()).toBe('/');
+  });
+
   it('captures a vertical mouse drag past the slop so a ' +
     'drag ending on its own verse cannot toggle it', () => {
     renderWithProviders(<SwipeHarness />);
