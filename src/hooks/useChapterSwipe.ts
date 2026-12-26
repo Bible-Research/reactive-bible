@@ -51,10 +51,7 @@ const SWIPE_WHEEL_QUIET_MS = 300;
  * outline) as scrolls and the swipe dies at pointercancel.
  * Presses landing on the ScrollArea's Radix scrollbar
  * (data-orientation) are ignored so a thumb drag never has
- * its pointer capture stolen. `lostpointercapture` ends a
- * gesture only when fired AT the viewport — the bubbled one
- * from a descendant's implicit touch capture handing off to
- * the viewport must not.
+ * its pointer capture stolen.
  */
 export const useChapterSwipe = (
   viewportRef: RefObject<HTMLElement>,

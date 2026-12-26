@@ -1675,15 +1675,12 @@ The app provides three-level navigation:
   the passage — left for the next chapter, right for the
   previous — via Pointer Events (touch, pen, mouse drag) and wheel
   events (trackpad/Magic-Mouse swipes). Mouse drags that
-  select text are ignored. The wrapper sets
-  `touch-action: pan-y` so touch swipes still land on the
+  select text are ignored. Only a `lostpointercapture` fired at
+  the viewport itself ends a touch gesture — the bubbled one
+  from a verse's implicit capture handing off must not. The
+  wrapper sets `touch-action: pan-y` so touch swipes still land on the
   loader/error/outline branches, which the browser would
-  otherwise claim as scrolls (pointercancel). The hook's
-  `lostpointercapture` listener only ends a gesture when the
-  event targets the viewport itself: touch pointers get
-  implicit capture on the touched verse, and the bubbled
-  event from that capture handing off to the viewport must
-  not drop the swipe.
+  otherwise claim as scrolls (pointercancel).
 - Active state highlighting
 - Smooth scroll-to-view for selected verses
 - Responsive design (collapsible on mobile)
